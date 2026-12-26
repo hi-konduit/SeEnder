@@ -1,5 +1,5 @@
 /** The clip controls' user actions: each one is one undo step. Used by the keys, the menus and the inspector. */
-import * as color from '../core/color'
+import { cubeText, isNeutral, parseCube } from '../core/color'
 import { canRetime, groupClips, holdFrame, removeKey, setSpeed, speedRamp, ungroupClip } from '../core/craft'
 import { duck, voiceSpans } from '../core/duck'
 import { findPlaced, placeAll, replaceWithGap, deleteClips, updateClip, withStory } from '../core/ops'
@@ -8,9 +8,11 @@ import { fpsOf } from '../core/time'
 import type { Clip, ColorGrade, Id, KeyProp, Lut, PlacedClip, Project } from '../core/types'
 import { measured } from '../retention/live'
 import { copyClips, paste, type Copied } from '../timeline/math'
+import { platform } from '../platform'
 import { notify } from './actions'
 import { gradeWith, keepPitch, localAt, reverse, speedTo, VIDEO_PROPS } from './controls'
 import { useControls } from './controlState'
+import { safeFileName } from './logic'
 
 export const selected = (): PlacedClip[] => {
   const s = useEditor.getState()
@@ -192,19 +194,26 @@ export function pasteGrade() {
   })
 }
 
-/** The .cube reader is color.ts's parseCube. Looked up by name, so this builds before that part is merged. */
-const parseCube = (color as unknown as { parseCube?: (text: string, name: string) => Lut })['parseCube']
-export const canLoadCube = !!parseCube
-
 export async function loadCube(file: File) {
-  if (!parseCube) return
   try {
-    const lut = parseCube(await file.text(), file.name.replace(/\.cube$/i, ''))
+    const lut = parseCube(await file.text(), file.name)
     eachSelected((p, c) => canGrade(p, c.clip)
       ? updateClip({ ...p, luts: { ...p.luts, [lut.id]: lut } }, c.clip.id, { color: gradeWith(c.clip, { lut: lut.id, look: undefined }) })
       : p)
   } catch (e) {
-    notify(`Could not read ${file.name}: ${e instanceof Error ? e.message : String(e)}`)
+    notify(e instanceof Error ? e.message : String(e))
+  }
+}
+
+/** The clip's whole colour as a .cube file, for Final Cut's Custom LUT effect and other editors. */
+export async function saveCube(clip: Clip) {
+  if (isNeutral(clip.color)) return
+  const text = cubeText(clip.color!, useEditor.getState().project.luts, clip.name)
+  try {
+    const where = await platform.save(`${safeFileName(clip.name)}.cube`, new Blob([text], { type: 'text/plain' }))
+    if (where) notify(`Look saved: ${where}`)
+  } catch (e) {
+    notify(`The look could not be saved: ${e instanceof Error ? e.message : String(e)}`)
   }
 }
 

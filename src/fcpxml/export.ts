@@ -325,7 +325,7 @@ export function exportProject(p: Project, src: (a: Asset) => string = defaultSrc
   /** Colour and EQ are not Final Cut's: they go in SeEnder's own metadata, and the notes say so. */
   const noteSeender = (c: Clip) => {
     if (c.color && !isNeutral(c.color)) {
-      notes.add('colour-not-shown', n => `${n} clip${n === 1 ? ' has' : 's have'} colour settings. Final Cut will not show the colour. Saving the look as a .cube file for Final Cut's Custom LUT effect is not built yet.`)
+      notes.add('colour-not-shown', n => `${n} clip${n === 1 ? ' has' : 's have'} colour settings. Final Cut will not show the colour by itself. In the Colour tab, press Save as .cube, then use that file in Final Cut's Custom LUT effect.`)
     }
     if (c.eq) notes.add('eq-not-shown', n => `${n} clip${n === 1 ? ' has' : 's have'} a sound EQ preset. Final Cut will not apply it.`)
   }

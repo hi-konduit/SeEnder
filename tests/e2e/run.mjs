@@ -3,6 +3,7 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, looks, phone touch).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
 import { execFileSync } from 'node:child_process'
@@ -24,8 +25,8 @@ function testPatterns() {
   }
   const video = (name, source) => make(name, '-f', 'lavfi', '-i', `${source}=size=540x960:rate=30`, 
     '-f', 'lavfi', '-i', 'sine=frequency=330:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', '4')
-  return [video('one.mp4', 'testsrc2'), video('two.mp4', 'smptebars'), video('three.mp4', 'mandelbrot'),
-    make('voice.wav', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=5')]
+  return [video('one.mp4', 'testsrc2'), video('two.mp4', 'testsrc'), video('three.mp4', 'mandelbrot'),
+    make('voice.wav', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=5,volume=12dB')]
 }
 const media = process.env.SEENDER_MEDIA?.split(',') ?? testPatterns()
 const isSound = f => /\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(f)
@@ -885,12 +886,61 @@ async function controlsNarrow() {
   await context.close()
 }
 
-const run = (name, job) => job().catch(e => check(`${name} ran to the end`, false, e.message.split('\n').slice(0, 6).join(' ')))
+// What the viewer really shows for a grade, a .cube file and a compound clip.
+async function looks() {
+  const { context, page, problems } = await openPage(1440, 900)
+  const shot = name => page.screenshot({ path: path.join(out, `look-${name}.png`) })
+  const mean = () => page.evaluate(async () => {
+    await new Promise(r => setTimeout(r, 500))
+    const c = document.querySelector('[data-testid=viewer-canvas]'), g = new OffscreenCanvas(32, 32).getContext('2d')
+    g.drawImage(c, 0, 0, 32, 32)
+    const d = g.getImageData(8, 0, 16, 32).data, sum = [0, 0, 0]
+    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += d[i + k] / (d.length / 4)
+    return sum.map(Math.round)
+  })
+  const apart = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+  await importMedia(page, videos.slice(0, 2))
+  for (const v of videos.slice(0, 2)) { await page.locator('.tile', { hasText: path.basename(v) }).click(); await page.keyboard.press('e') }
+  await page.evaluate(() => { const e = window.editor.getState(); e.seek(20); e.select([e.project.storyline[0].id]) })
+  const plain = await mean()
+  await page.locator('.inspector').getByText('Colour', { exact: true }).click()
+  await page.getByRole('button', { name: 'Black and white' }).click()
+  const [r, g, b] = await mean()
+  check('looks: black and white takes the colour out of the viewer', apart([r, g, b], [g, b, r]) <= 3, `${[r, g, b]}, was ${plain}`)
+  await shot('1-black-and-white')
+
+  const saving = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Save as .cube' }).click()
+  const cube = path.join(temp, 'saved.cube')
+  await (await saving).saveAs(cube)
+  check('looks: the look is saved as a .cube file', /LUT_3D_SIZE 33/.test(fs.readFileSync(cube, 'utf8')))
+  await page.getByRole('button', { name: 'Reset colour' }).click()
+  check('looks: reset brings the colours back', apart(await mean(), plain) <= 2)
+  await page.getByLabel('Cube file').setInputFiles(cube)
+  check('looks: the .cube file comes back the same', apart(await mean(), [r, g, b]) <= 3, `${await mean()}`)
+  const bad = path.join(temp, 'bad.cube')
+  fs.writeFileSync(bad, 'not a cube')
+  await page.getByLabel('Cube file').setInputFiles(bad)
+  await page.getByText(/Cannot use bad\.cube/).waitFor()
+  check('looks: a broken .cube file is explained', true)
+  await page.getByRole('button', { name: 'Reset colour' }).click()
+
+  await page.evaluate(() => { const e = window.editor.getState(); e.select(e.project.storyline.map(c => c.id)) })
+  await page.keyboard.press('Alt+g')
+  check('looks: a compound clip shows what is inside it', apart(await mean(), plain) <= 3 && (await state(page)).clips.length === 1, `${await mean()} for ${plain}`)
+  await shot('2-compound')
+  check('looks: no errors in the console', problems.length === 0, problems.join(' | '))
+  await context.close()
+}
+
+const only = process.env.SEENDER_ONLY?.split(',')
+const run = async (name, job) => (only && !only.includes(name)) || job().catch(e => check(`${name} ran to the end`, false, e.message.split('\n').slice(0, 6).join(' ')))
 try {
   await Promise.all([run('desktop', desktop), run('tablet', () => narrow(820, 1100)), run('phone', () => narrow(390, 844))])
   await run('library', library)
   await run('controls', controls)
   await run('controls 390', controlsNarrow)
+  await run('looks', looks)
   await run('phone touch', phoneTouch)
 } finally {
   await browser.close()
