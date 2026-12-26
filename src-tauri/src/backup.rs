@@ -33,7 +33,7 @@ fn text(e: impl std::fmt::Display) -> String { e.to_string() }
 
 pub const STOPPED: &str = "stopped";
 /// At most 1500 KB a second (rclone counts in 1024s).
-pub const SLOW: &str = "1440k";
+pub const SLOW: &str = "1400k";
 /// The game is asked this often, so an upload slows within 5 seconds of a game starting.
 const ASK_EVERY: Duration = Duration::from_millis(4000);
 const KEPT_HISTORY: usize = 20;

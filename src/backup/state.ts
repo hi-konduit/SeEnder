@@ -117,6 +117,8 @@ export async function stop() {
 
 /** Run a click's work and say what went wrong. */
 async function asked(what: string, work: () => Promise<void>) {
+  // One at a time: two of these would write over each other's projects.
+  if (useBackup.getState().busy) return
   set({ busy: what, error: '' })
   try { await work() }
   catch (e) { set({ error: messageOf(e).replace(/^offline: /, 'No connection: ') }) }
@@ -129,9 +131,11 @@ export const dryRun = () => asked('Looking at what would be uploaded…', async 
   set({ plan, conflicts: plan.conflicts })
 })
 
-export const load = () => asked('', async () => {
-  set({ settings: await invoke<Settings>('backup_settings'), originalBytes: originalBytes(await savedProjects()) })
-})
+/** Only reads, so it does not count as work under way. */
+export async function load() {
+  try { set({ settings: await invoke<Settings>('backup_settings'), originalBytes: originalBytes(await savedProjects()) }) }
+  catch (e) { set({ error: messageOf(e) }) }
+}
 
 /** Changing where or what is backed up asks again before anything goes up. */
 export async function change(patch: Partial<Settings>) {
@@ -140,7 +144,7 @@ export async function change(patch: Partial<Settings>) {
   const { effectiveRemote: _, ...settings } = { ...before, ...patch }
   if ((patch.remote !== undefined && patch.remote !== before.remote) || (patch.originals !== undefined && patch.originals !== before.originals) || patch.enabled === false)
     settings.confirmed = false
-  await asked('', async () => {
+  await asked('Saving…', async () => {
     if (!settings.enabled || !settings.confirmed) await stop()
     await invoke('backup_save_settings', { settings })
     set({ settings: await invoke<Settings>('backup_settings'), plan: null })
@@ -196,6 +200,7 @@ export const browse = () => asked('Reading the backup…', async () => {
 
 /** Open a project from the backup. A different one of the same name on this computer is left alone. */
 export const restore = (item: Listed) => asked(`Getting “${item.name}”…`, async () => {
+  set({ fetchable: [] })
   if (!(await flushSave())) throw new Error('The open project is not saved.')
   const mine = await platform.loadProject(item.id)
   const fetched = await fetch(item.id, null, false)
