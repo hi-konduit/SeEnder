@@ -9,6 +9,7 @@ import { forget, useLight } from './source'
 
 const AUTO = 'seender.lightCopies.make'
 const VIEW = 'seender.lightCopies.view'
+const SETTLE_MS = 4000
 
 /** 'none': the file needs no copy. 'off': it has none and making them is switched off. */
 export interface LightCopy { state: 'waiting' | 'making' | 'ready' | 'none' | 'off' | 'failed'; progress: number; error?: string }
@@ -83,6 +84,10 @@ async function one(asset: Asset) {
   try {
     if (await platform.openProxy(asset)) return ready(asset.id)
     if (!useProxies.getState().auto) return set(asset.id, { state: 'off' })
+    set(asset.id, { state: 'waiting' })
+    // Let the tiles and the timeline draw their pictures first: making a copy takes most of the computer.
+    await new Promise(r => setTimeout(r, SETTLE_MS))
+    await gateOpen(abort.signal)
     set(asset.id, { state: 'making' })
     const made = await platform.makeProxy(asset, progress => set(asset.id, { state: 'making', progress }), abort.signal)
     if (abort.signal.aborted) return set(asset.id, { state: 'off' })

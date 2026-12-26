@@ -607,11 +607,146 @@ async function phoneTouch() {
   await context.close()
 }
 
+// ---------------------------------------------------------------- light copies
+
+/** What a stored video file is like, and a grey thumbnail of each asked second. */
+const inspect = (page, id, folder, seconds) => page.evaluate(async ([id, folder, seconds]) => {
+  const m = await import('/@id/mediabunny')
+  const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder, { create: true })
+  const file = await (await dir.getFileHandle(folder === 'proxies' ? `${id}.mp4` : id)).getFile()
+  const input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS })
+  const track = await input.getPrimaryVideoTrack()
+  const origin = Math.max(0, await input.getFirstTimestamp())
+  let frames = 0, sinceKey = 0, longest = 0
+  for await (const packet of new m.EncodedPacketSink(track).packets(undefined, undefined, { verifyKeyPackets: true })) {
+    frames++
+    if (packet.type === 'key') sinceKey = 0
+    longest = Math.max(longest, ++sinceKey)
+  }
+  const canvas = new OffscreenCanvas(64, 36), g = canvas.getContext('2d', { willReadFrequently: true })
+  const sink = new m.VideoSampleSink(track), pictures = []
+  for (const t of seconds) {
+    const sample = await sink.getSample(origin + t)
+    sample.draw(g, 0, 0, 64, 36)
+    sample.close()
+    pictures.push([...g.getImageData(0, 0, 64, 36).data].filter((_, i) => i % 4 === 1))
+  }
+  return { width: await track.getDisplayWidth(), height: await track.getDisplayHeight(), seconds: await input.computeDuration(), frames, longest, pictures }
+}, [id, folder, seconds])
+
+/** The middle pixel of the viewer. */
+const middle = page => page.evaluate(() => {
+  const c = document.querySelector('[data-testid=viewer-canvas]'), t = new OffscreenCanvas(1, 1), g = t.getContext('2d')
+  g.drawImage(c, c.width / 2, c.height / 2, 1, 1, 0, 0, 1, 1)
+  return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3)
+})
+const isRed = ([r, g, b]) => r > 180 && g < 60 && b < 60
+
+async function lightCopies() {
+  const { context, page, problems } = await openPage(1440, 900)
+  const shot = name => page.screenshot({ path: path.join(out, `light-${name}.png`) })
+  const big = path.join(temp, 'big.mp4')
+  // A picture that changes every frame, so a copy that is off by a frame shows.
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=3', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=3',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', big])
+  await importMedia(page, [big])
+  await page.locator('.copy-badge.ready').waitFor({ timeout: 120_000 })
+  check('light: a copy is made by itself after import', true)
+  const id = await page.evaluate(() => Object.keys(window.editor.getState().project.assets)[0])
+  const times = [0, 0.5, 1.234, 2.7]
+  const original = await inspect(page, id, 'media', times), copy = await inspect(page, id, 'proxies', times)
+  check('light: the short side is 720', copy.width === 1280 && copy.height === 720, `${copy.width}x${copy.height}`)
+  check('light: same length and frames', copy.frames === original.frames && Math.abs(copy.seconds - original.seconds) < 0.05, `${copy.frames} frames ${copy.seconds.toFixed(3)} s, original ${original.frames} ${original.seconds.toFixed(3)} s`)
+  check('light: a key frame at least every 15 frames', copy.longest <= 15, `longest run ${copy.longest}`)
+  const off = copy.pictures.map((p, i) => p.reduce((n, v, k) => n + Math.abs(v - original.pictures[i][k]), 0) / p.length)
+  check('light: the same frame at the same time', off.every(x => x < 6), off.map(x => x.toFixed(1)).join(' '))
+
+  await page.locator('.tile').click()
+  await page.keyboard.press('e')
+  await page.waitForTimeout(1000)
+  await shot('1-tile')
+  // A red light copy in place of the real one shows which file is being read.
+  await page.evaluate(async id => {
+    const canvas = new OffscreenCanvas(1280, 720), g = canvas.getContext('2d')
+    const m = await import('/@id/mediabunny')
+    const output = new m.Output({ format: new m.Mp4OutputFormat(), target: new m.BufferTarget() })
+    const source = new m.CanvasSource(canvas, { codec: 'avc', bitrate: 1e6 })
+    output.addVideoTrack(source, { frameRate: 30 })
+    await output.start()
+    for (let f = 0; f < 90; f++) { g.fillStyle = '#f00'; g.fillRect(0, 0, 1280, 720); await source.add(f / 30, 1 / 30) }
+    await output.finalize()
+    const { platform } = await import('/src/platform/index.ts')
+    await platform.storeProxy(window.editor.getState().project.assets[id], new Blob([output.target.buffer]))
+    const { reopen } = await import('/src/media/proxies.ts')
+    reopen(id)
+  }, id)
+  await page.waitForTimeout(1200)
+  check('light: the viewer shows the light copy', isRed(await middle(page)), String(await middle(page)))
+  const toggle = page.getByRole('button', { name: 'Light copies' })
+  await toggle.click()
+  await page.waitForTimeout(1200)
+  check('light: Original quality shows the original', !isRed(await middle(page)), String(await middle(page)))
+  await toggle.click()
+  await page.waitForTimeout(1200)
+
+  const exported = async (name, start) => {
+    const download = page.waitForEvent('download', { timeout: 240_000 })
+    await start()
+    const file = path.join(out, name)
+    await (await download).saveAs(file)
+    await page.getByText(/^Saved as/).waitFor()
+    return [...execFileSync('ffmpeg', ['-v', 'error', '-ss', '1', '-i', file, '-frames:v', '1', '-vf', 'crop=2:2,format=rgb24', '-f', 'rawvideo', '-'])].slice(0, 3)
+  }
+  await page.getByRole('button', { name: 'Share: export movie' }).click()
+  const fromOriginal = await exported('light-export.mp4', () => page.getByRole('button', { name: 'Export', exact: true }).click())
+  check('light: an export reads the original, not the light copy', !isRed(fromOriginal), String(fromOriginal))
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click()
+
+  // The original goes away: the light copy stands in, and an export asks first.
+  await page.evaluate(async id => (await (await navigator.storage.getDirectory()).getDirectoryHandle('media')).removeEntry(id), id)
+  await page.reload()
+  await page.waitForFunction(() => window.editor?.getState().project.storyline.length === 1)
+  await page.waitForTimeout(2000)
+  check('light: a missing original shows its light copy', isRed(await middle(page)), String(await middle(page)))
+  await page.getByRole('button', { name: 'Share: export movie' }).click()
+  await page.getByRole('button', { name: 'Export', exact: true }).click()
+  await page.getByText(/Export with the light copy\?/).waitFor()
+  await shot('2-export-asks')
+  check('light: the export asks before using a light copy', true)
+  const fromCopy = await exported('light-export-copy.mp4', () => page.getByRole('button', { name: 'Export with the light copy' }).click())
+  check('light: and uses it when told to', isRed(fromCopy), String(fromCopy))
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click()
+
+  await page.getByRole('button', { name: 'Backup', exact: true }).click()
+  check('backup: the web version says it needs the Linux app', await page.getByText(/needs the SeEnder app for Linux/).count() === 1)
+  await shot('3-backup-web')
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click()
+
+  // Remove unused media: the clip goes first, then the item and its copies.
+  await page.locator('.tl-scroll [data-id]').first().click()
+  await page.keyboard.press('Backspace')
+  await page.getByRole('button', { name: 'Remove unused media' }).click()
+  await shot('4-unused')
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  await page.getByRole('alert').filter({ hasText: /came free/ }).waitFor()
+  const left = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory(), names = []
+    for (const folder of ['media', 'proxies']) for await (const n of (await root.getDirectoryHandle(folder, { create: true })).keys()) names.push(n)
+    return names
+  })
+  const said = await page.getByRole('alert').innerText()
+  check('unused: the item and its copies are gone', !(await state(page)).assets && !left.length && /Removed 1 unused item\..*(KB|MB) came free/.test(said), `${said.trim()} / ${left}`)
+  await shot('5-freed')
+  check('light: no errors on the page', !problems.length, problems.join(' | '))
+  await context.close()
+}
+
 const run = (name, job) => job().catch(e => check(`${name} ran to the end`, false, e.message.split('\n').slice(0, 6).join(' ')))
 try {
   await Promise.all([run('desktop', desktop), run('tablet', () => narrow(820, 1100)), run('phone', () => narrow(390, 844))])
   await run('library', library)
   await run('phone touch', phoneTouch)
+  await run('light copies', lightCopies)
 } finally {
   await browser.close()
   await server.close()
