@@ -13,13 +13,11 @@ const TOOLS: { tool: Tool; key: string; name: string; icon: string }[] = [
 
 const Icon = ({ d }: { d: string }) => <svg viewBox="0 0 16 16" width="14" height="14"><path d={d} fill="currentColor" /></svg>
 
-/** Only this part follows the playhead, so playing does not redraw the timeline. */
-function Times() {
+/** The name and length, as over Final Cut's timeline. The playhead's time stands under the viewer. */
+function Title() {
   const project = useEditor(s => s.project)
-  const playhead = useEditor(s => s.playhead)
   const total = useMemo(() => ops.projectDuration(project), [project])
-  const { fps } = project.settings
-  return <div className="tl-times"><b data-testid="timecode">{timecode(playhead, fps)}</b><span> / {timecode(total, fps)}</span></div>
+  return <div className="tl-heading"><b>{project.name}</b><span>{timecode(total, project.settings.fps)}</span></div>
 }
 
 export function Header({ onZoom, onFit, notice }: { onZoom: (ppf: number) => void; onFit: () => void; notice: (text: string) => void }) {
@@ -44,7 +42,7 @@ export function Header({ onZoom, onFit, notice }: { onZoom: (ppf: number) => voi
         <Icon d="M1 3l7 5-7 5zM15 3v10L8 8z" />
       </button>
       <span className="tl-rate">{rate && rate !== 1 ? `${rate}×` : ''}</span>
-      <Times />
+      <Title />
       <button title="Zoom to fit (Shift+Z)" onClick={e => { onFit(); e.currentTarget.blur() }}>Fit</button>
       <input type="range" aria-label="Zoom" min={0} max={1} step={0.001} value={zoomToSlider(ppf)}
         onChange={e => onZoom(sliderToZoom(+e.target.value))} onPointerUp={e => e.currentTarget.blur()} />

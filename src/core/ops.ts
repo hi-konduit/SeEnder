@@ -326,6 +326,26 @@ export function setTransition(p: Project, id: Id, duration: number): Project {
   return withStory(p, p.storyline.map(x => x.id === id ? { ...x, transition: { kind: 'cross-dissolve', duration: half * 2 } } : x))
 }
 
+/** A dissolve as long as asked. Clips without spare source are shortened at the cut to make room, as Final Cut offers to do. */
+export function addDissolve(p: Project, id: Id, duration: number): { project: Project; trimmed: boolean } {
+  const i = p.storyline.findIndex(x => x.id === id)
+  const a = p.storyline[i], b = p.storyline[i + 1]
+  if (!a || !b || a.kind === 'gap' || b.kind === 'gap') return { project: p, trimmed: false }
+  // A third of the shorter clip on each side at most, so a dissolve never eats a short clip.
+  const half = Math.floor(Math.min(duration / 2, a.duration / 3, b.duration / 3))
+  if (half < 1) return { project: p, trimmed: false }
+  const total = (c: Clip) => {
+    const asset = c.assetId ? p.assets[c.assetId] : undefined
+    return asset && asset.kind !== 'image' ? assetFrames(asset, p.settings.fps) : Infinity
+  }
+  const after = half - (total(a) - a.start - a.duration)
+  const before = total(b) === Infinity ? 0 : half - b.start
+  let q = p
+  if (after > 0) q = trimClip(q, a.id, 'end', -after)
+  if (before > 0) q = trimClip(q, b.id, 'start', before)
+  return { project: setTransition(q, id, half * 2), trimmed: q !== p }
+}
+
 const refit = (p: Project, id: Id, duration: number): Project => {
   const q = setTransition(p, id, duration)
   // Unchanged means there is no room at all.

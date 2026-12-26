@@ -1,5 +1,5 @@
 /** Pure helpers for the browser, the titles and the file matching. No React, no store. */
-import { assetFrames } from '../core/ops'
+import { assetFrames, createProject } from '../core/ops'
 import { fpsOf, toFrames } from '../core/time'
 import type { Asset, AssetKind, Id, Project, Rational, TitleStyle } from '../core/types'
 import { clampTo } from './numbers'
@@ -129,6 +129,21 @@ export const FRAME_RATES: { label: string; fps: Rational }[] = [
 export const fpsLabel = (r: Rational) => String(Math.round(fpsOf(r) * 1000) / 1000)
 
 export const sameRate = (a: Rational, b: Rational) => a.num * b.den === b.num * a.den
+
+/** Like Final Cut, an untouched project takes its frame size and rate from the first video put in it. */
+export function matchFirstVideo(p: Project, added: Asset[]): Project {
+  const { width, height, fps } = p.settings
+  const fresh = createProject().settings
+  if (p.storyline.length || Object.values(p.assets).some(a => a.hasVideo) ||
+    width !== fresh.width || height !== fresh.height || !sameRate(fps, fresh.fps)) return p
+  const video = added.find(a => a.kind === 'video' && a.width && a.height)
+  if (!video) return p
+  const even = (n: number) => Math.max(2, 2 * Math.round(n / 2))
+  const rate = video.fps && [...FRAME_RATES]
+    .sort((a, b) => Math.abs(fpsOf(a.fps) - fpsOf(video.fps!)) - Math.abs(fpsOf(b.fps) - fpsOf(video.fps!)))
+    .find(r => Math.abs(fpsOf(r.fps) / fpsOf(video.fps!) - 1) < 0.02)
+  return { ...p, settings: { ...p.settings, width: even(video.width!), height: even(video.height!), fps: rate ? rate.fps : fps } }
+}
 
 export const EXPORT_QUALITY = {
   high: { label: 'High', videoBitrate: 12_000_000, audioBitrate: 256_000 },

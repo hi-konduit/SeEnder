@@ -30,9 +30,16 @@ export function toggleDissolve(notice: (text: string) => void) {
   const s = useEditor.getState()
   const chosen = s.project.storyline.filter(i => s.selection.includes(i.id))
   if (!chosen.length) return notice('Select a storyline clip to add a cross dissolve after it')
-  const length = chosen.every(i => i.transition) ? 0 : Math.round(fpsOf(s.project.settings.fps))
-  s.edit(p => chosen.reduce((q, i) => ops.setTransition(q, i.id, length), p))
-  if (useEditor.getState().project === s.project) notice('Not enough spare media for a cross dissolve')
+  if (chosen.every(i => i.transition)) return s.edit(p => chosen.reduce((q, i) => ops.setTransition(q, i.id, 0), p))
+  const length = Math.round(fpsOf(s.project.settings.fps))
+  let trimmed = false
+  s.edit(p => chosen.reduce((q, i) => {
+    const made = ops.addDissolve(q, i.id, length)
+    trimmed ||= made.trimmed
+    return made.project
+  }, p))
+  if (useEditor.getState().project === s.project) notice('A cross dissolve needs a clip right after this one')
+  else if (trimmed) notice('The clips were shortened a little to make room for the dissolve')
 }
 
 /** Returns false for a key that is not ours, so the browser keeps it. */

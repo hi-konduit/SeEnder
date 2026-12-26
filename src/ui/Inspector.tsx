@@ -35,10 +35,13 @@ export function Inspector() {
 function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) {
   const first = clips[0]
   const fps = project.settings.fps
+  const sound = !!first.assetId && project.assets[first.assetId]?.kind === 'audio'
   const tabs: [Tab, string][] = first.kind === 'gap' ? [['info', 'Info']]
-    : [['video', 'Video'], ['audio', 'Audio'], ...(first.kind === 'title' ? [['text', 'Text'] as [Tab, string]] : []), ['info', 'Info']]
-  const [picked, setPicked] = useState<Tab>('video')
-  const tab = tabs.some(t => t[0] === picked) ? picked : tabs[0][0]
+    : first.kind === 'title' ? [['text', 'Text'], ['video', 'Video'], ['info', 'Info']]
+    : sound ? [['audio', 'Audio'], ['info', 'Info']]
+    : [['video', 'Video'], ['audio', 'Audio'], ['info', 'Info']]
+  const [picked, setPicked] = useState<Tab | null>(null)
+  const tab = tabs.find(t => t[0] === picked)?.[0] ?? tabs[0][0]
   const set: SetClip = (change, merge) => editSelected(change, merge)
 
   return (
@@ -48,8 +51,8 @@ function ClipInspector({ clips, project }: { clips: Clip[]; project: Project }) 
         {tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => setPicked(id)}>{label}</button>)}
       </div>
       <div className="pane">
-        {tab === 'video' && <VideoPane clip={first} height={project.settings.height} set={set} />}
-        {tab === 'audio' && <AudioPane clip={first} fps={fps} set={set} />}
+        {tab === 'video' && <VideoPane clip={first} height={project.settings.height} fps={fps} set={set} />}
+        {tab === 'audio' && <AudioPane clip={first} fps={fps} sound={sound} set={set} />}
         {tab === 'text' && first.title && <TextPane clip={first} set={set} />}
         {tab === 'info' && <InfoPane clip={first} project={project} />}
       </div>
@@ -71,7 +74,24 @@ function Seg<T extends string>({ label, value, options, onChange }: {
   )
 }
 
-function VideoPane({ clip, height, set }: { clip: Clip; height: number; set: SetClip }) {
+/** One fade serves the picture and the sound of a clip. */
+function Fades({ clip, fps, set }: { clip: Clip; fps: Project['settings']['fps']; set: SetClip }) {
+  const secs = (frames: number) => frames / fpsOf(fps)
+  const fadeSet = (key: 'fadeIn' | 'fadeOut') => (v: number, m: boolean) =>
+    set(c => ({ [key]: Math.min(c.duration, Math.max(0, toFrames(v, fps))) }), m)
+  return (
+    <>
+      <Row label="Fade in">
+        <NumberField label="Fade in" value={secs(clip.fadeIn)} unit="s" min={0} step={0.05} decimals={2} onChange={fadeSet('fadeIn')} />
+      </Row>
+      <Row label="Fade out">
+        <NumberField label="Fade out" value={secs(clip.fadeOut)} unit="s" min={0} step={0.05} decimals={2} onChange={fadeSet('fadeOut')} />
+      </Row>
+    </>
+  )
+}
+
+function VideoPane({ clip, height, fps, set }: { clip: Clip; height: number; fps: Project['settings']['fps']; set: SetClip }) {
   const t = clip.transform
   const setT = (patch: Partial<Transform>, merge?: boolean) => set(c => ({ transform: { ...c.transform, ...patch } }), merge)
   return (
@@ -94,6 +114,7 @@ function VideoPane({ clip, height, set }: { clip: Clip; height: number; set: Set
         <NumberField label="Rotation" value={t.rotation} unit="°" step={1}
           onChange={(v, m) => setT({ rotation: v }, m)} />
       </Row>
+      <Fades clip={clip} fps={fps} set={set} />
       <div className="pane-actions">
         <button className="btn" onClick={() => set(() => ({ opacity: 1, transform: { x: 0, y: 0, scale: 1, rotation: 0 } }))}>
           <Icon name="reset" />Reset
@@ -103,26 +124,18 @@ function VideoPane({ clip, height, set }: { clip: Clip; height: number; set: Set
   )
 }
 
-function AudioPane({ clip, fps, set }: { clip: Clip; fps: Project['settings']['fps']; set: SetClip }) {
-  const secs = (frames: number) => frames / fpsOf(fps)
-  const fadeSet = (key: 'fadeIn' | 'fadeOut') => (v: number, m: boolean) =>
-    set(c => ({ [key]: Math.min(c.duration, Math.max(0, toFrames(v, fps))) }), m)
+function AudioPane({ clip, fps, sound, set }: { clip: Clip; fps: Project['settings']['fps']; sound: boolean; set: SetClip }) {
   return (
     <>
       <Row label="Volume">
         <NumberField label="Volume" value={clip.volumeDb} unit="dB" min={-60} max={12} step={0.1} decimals={1}
           onChange={(v, m) => set(() => ({ volumeDb: v }), m)} />
       </Row>
-      <Row label="Fade in">
-        <NumberField label="Fade in" value={secs(clip.fadeIn)} unit="s" min={0} step={0.05} decimals={2} onChange={fadeSet('fadeIn')} />
-      </Row>
-      <Row label="Fade out">
-        <NumberField label="Fade out" value={secs(clip.fadeOut)} unit="s" min={0} step={0.05} decimals={2} onChange={fadeSet('fadeOut')} />
-      </Row>
-      <Row label="Use">
+      <Fades clip={clip} fps={fps} set={set} />
+      {!sound && <Row label="Use">
         <Seg label="Use picture, sound or both" value={clip.use} onChange={use => set(() => ({ use }))}
           options={[['all', 'Both'], ['video', 'Picture'], ['audio', 'Sound']]} />
-      </Row>
+      </Row>}
     </>
   )
 }
@@ -133,8 +146,8 @@ function TextPane({ clip, set }: { clip: Clip; set: SetClip }) {
     set(c => (c.title ? { title: { ...c.title, ...patch } } : {}), merge)
   return (
     <>
-      <Row label="Text"><CommitText value={title.text} label="Title text" onCommit={text =>
-        set(c => (c.title ? { name: text.slice(0, 40), title: { ...c.title, text } } : {}))} /></Row>
+      <Row label="Text"><TitleText key={clip.id} value={title.text} onChange={(text, m) =>
+        set(c => (c.title ? { name: text.trim().split('\n')[0].slice(0, 40) || 'Title', title: { ...c.title, text } } : {}), m)} /></Row>
       <Row label="Font">
         <select className="field" aria-label="Font" value={title.font} onChange={e => setTitle({ font: e.target.value })}>
           {[...new Set([title.font, ...TITLE_FONTS])].map(f => <option key={f} value={f}>{f}</option>)}
@@ -222,24 +235,14 @@ function ProjectSettings({ project }: { project: Project }) {
   )
 }
 
-/** A text field that changes the project only when it is left or Enter is pressed: one undo step. */
-function CommitText({ value, label, onCommit }: { value: string; label: string; onCommit: (text: string) => void }) {
-  const [draft, setDraft] = useState(value)
-  const cancel = useRef(false)
-  useEffect(() => setDraft(value), [value])
+/** The words of a title. They change on the picture while you type; one visit to the field is one undo step. */
+function TitleText({ value, onChange }: { value: string; onChange: (text: string, merge: boolean) => void }) {
+  const merging = useRef(false)
   return (
-    <input className="field grow" aria-label={label} value={draft}
-      onChange={e => setDraft(e.target.value)}
-      onKeyDown={e => {
-        if (e.key === 'Enter') e.currentTarget.blur()
-        if (e.key === 'Escape') { cancel.current = true; e.currentTarget.blur() }
-      }}
-      onBlur={e => {
-        if (cancel.current) { cancel.current = false; setDraft(value); return }
-        const t = e.currentTarget.value
-        if (t.trim() && t !== value) onCommit(t)
-        else setDraft(value)
-      }} />
+    <textarea className="field grow title-text" aria-label="Title text" rows={3} value={value} spellCheck={false}
+      onChange={e => { onChange(e.target.value, merging.current); merging.current = true }}
+      onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.blur() }}
+      onBlur={() => { merging.current = false }} />
   )
 }
 

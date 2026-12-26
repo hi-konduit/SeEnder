@@ -103,6 +103,15 @@ describe('dissolves', () => {
     expect(ops.trimClip(q, ids[1], 'start', -30).storyline[0].transition).toBeUndefined()
     expect(ops.trimClip(q, ids[1], 'end', 5).storyline[0].transition!.duration).toBe(60)
   })
+  it('make room by shortening clips that have no spare source', () => {
+    const p0 = ops.addAsset(ops.createProject(), { id: 'v', kind: 'video', name: 'v.mp4', seconds: 5, hasVideo: true, hasAudio: false, size: 1 })
+    const p = ops.appendClips(p0, [ops.clipFromAsset(p0, p0.assets.v), ops.clipFromAsset(p0, p0.assets.v)])
+    const made = ops.addDissolve(p, p.storyline[0].id, 30)
+    expect(made.trimmed).toBe(true)
+    expect(made.project.storyline.map(c => [c.start, c.duration])).toEqual([[0, 135], [15, 135]])
+    expect(made.project.storyline[0].transition!.duration).toBe(30)
+    expect(ops.addDissolve(p, p.storyline[1].id, 30)).toEqual({ project: p, trimmed: false })
+  })
   it('need spare source, and go away when a neighbour does', () => {
     const { p, ids } = film()
     const q = ops.setTransition(p, ids[0], 200)

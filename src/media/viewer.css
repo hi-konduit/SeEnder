@@ -9,3 +9,4 @@
 .viewer-bar button:hover, .viewer-problem button:hover { background: var(--edge); }
 .viewer-timecode { font: 500 17px/1 ui-monospace, 'SF Mono', Menlo, monospace; font-variant-numeric: tabular-nums; margin-left: 10px; }
 .viewer-length { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 70px; }
+@media (max-width: 599px) { .viewer-length { display: none; } }

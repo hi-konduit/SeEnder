@@ -182,7 +182,7 @@ function MediaTile({ asset, fps, selected }: { asset: Asset; fps: Rational; sele
   )
 }
 
-/** Ready title styles. Each one is added connected at the playhead. The preview uses the same numbers. */
+/** Ready title styles. Each one is added connected at the playhead. The preview draws the words larger so they can be read. */
 function TitlesPane() {
   return (
     <div className="titles" aria-label="Titles">
@@ -192,9 +192,9 @@ function TitlesPane() {
           <div className="title-row" key={preset.id}>
             <div className="title-preview">
               <span style={{
-                fontFamily: `'${s.font}', sans-serif`, fontSize: `${s.size}cqh`, fontWeight: s.bold ? 700 : 400,
+                fontFamily: `'${s.font}', sans-serif`, fontSize: `${s.size! * 2.5}cqh`, fontWeight: s.bold ? 700 : 400,
                 color: s.color, textAlign: s.align,
-                transform: `translateY(${(preset.y ?? 0) * -100}cqh)`,
+                transform: `translateY(${(preset.y ?? 0) * 80}cqh)`,
               }}>{preset.text}</span>
             </div>
             <div className="title-meta">

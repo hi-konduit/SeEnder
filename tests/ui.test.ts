@@ -3,7 +3,7 @@ import * as ops from '../src/core/ops'
 import type { Asset, Project } from '../src/core/types'
 import {
   adoptMedia, filterAssets, markIn, markOut, markedSpan, matchByName, safeFileName, skimFraction, skimFrame,
-  sizeText, exportSizes, TITLE_PRESETS,
+  sizeText, exportSizes, matchFirstVideo, TITLE_PRESETS,
 } from '../src/ui/logic'
 
 const asset = (id: string, seconds: number, kind: Asset['kind'] = 'video', name = `${id}.mp4`): Asset =>
@@ -126,5 +126,21 @@ describe('titles and export choices', () => {
   it('writes sizes in plain words', () => {
     expect(sizeText(512_000)).toBe('512 KB')
     expect(sizeText(3_400_000)).toBe('3.4 MB')
+  })
+})
+
+describe('matching the project to the first video', () => {
+  const phone: Asset = { ...asset('p', 5), width: 1080, height: 1920, fps: { num: 29900, den: 1000 } }
+  it('takes size and the nearest standard rate, once', () => {
+    const p = matchFirstVideo(ops.createProject(), [asset('s', 3, 'audio'), phone])
+    expect(p.settings).toMatchObject({ width: 1080, height: 1920, fps: { num: 30000, den: 1001 } })
+    const next = ops.addAsset(p, phone)
+    expect(matchFirstVideo(next, [{ ...phone, width: 640, height: 480 }])).toBe(next)
+  })
+  it('leaves a project alone when its settings were chosen or it only gets sound', () => {
+    const chosen = ops.createProject('t', FPS, 1080, 1080)
+    expect(matchFirstVideo(chosen, [phone])).toBe(chosen)
+    const fresh = ops.createProject()
+    expect(matchFirstVideo(fresh, [asset('s', 3, 'audio')])).toBe(fresh)
   })
 })

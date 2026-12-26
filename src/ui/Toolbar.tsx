@@ -31,8 +31,8 @@ export function Toolbar() {
       </button>
       <ProjectMenu />
       <ProjectName name={project.name} />
-      <span className={`save-state ${saved ? '' : 'error-text'}`} role="status" title={!saved && saveError ? saveError : undefined}>
-        {saved ? 'Saved' : saveError ? `Not saved: ${saveError}` : 'Not saved'}
+      <span className={`save-state ${!saved && saveError ? 'error-text' : ''}`} role="status" title={!saved && saveError ? saveError : undefined}>
+        {saved ? 'Saved' : saveError ? `Not saved: ${saveError}` : 'Saving…'}
       </span>
       <div className="tb-group tb-right">
         <button className="btn" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">

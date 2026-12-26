@@ -30,3 +30,4 @@
   .inspector.drawer-open { display: flex; position: fixed; top: 40px; bottom: 0; right: 0; width: min(340px, 92vw); z-index: 60; background: var(--panel); border-left: 1px solid var(--line); box-shadow: 0 0 24px rgb(0 0 0 / 0.5); }
   .inspector.drawer-open .drawer-close { display: inline-grid; }
 }
+.title-text { height: auto; min-height: 52px; padding: 4px 6px; resize: vertical; }

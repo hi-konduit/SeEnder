@@ -4,7 +4,7 @@ import { useEditor } from '../core/store'
 import type { Clip, Id, Project, ProjectSettings } from '../core/types'
 import { platform } from '../platform'
 import { adoptProject, flushSave, LAST_PROJECT_KEY, messageOf, scheduleSave } from './autosave'
-import { markIn, markOut, markedSpan, skimFrame, type TitlePreset } from './logic'
+import { markIn, markOut, markedSpan, matchFirstVideo, skimFrame, type TitlePreset } from './logic'
 import { useUi } from './uiState'
 
 export type ClipPatch = Partial<Omit<Clip, 'id' | 'kind' | 'start' | 'duration'>>
@@ -17,7 +17,7 @@ export async function importFiles(files?: File[]): Promise<void> {
   try {
     const assets = files ? await platform.addFiles(files) : await platform.pickMedia()
     if (assets.length === 0) return
-    useEditor.getState().edit(p => assets.reduce((q, a) => addAsset(q, a), p))
+    useEditor.getState().edit(p => assets.reduce((q, a) => addAsset(q, a), matchFirstVideo(p, assets)))
   } catch (e) {
     notify(`Import failed: ${messageOf(e)}`)
   }

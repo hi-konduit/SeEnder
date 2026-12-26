@@ -1,6 +1,6 @@
 .toolbar { background: var(--panel); display: flex; align-items: center; gap: 6px; height: 40px; min-width: 0; padding: 0 8px; }
 .tb-group { display: flex; align-items: center; gap: 2px; }
-.tb-right { margin-left: 0; }
+.tb-right { margin-left: auto; }
 .project-name { width: 220px; height: 24px; flex: 0 1 220px; min-width: 60px; text-align: center; font-weight: 600; background: transparent; border: 1px solid transparent; border-radius: 4px; outline: none; user-select: text; }
 .project-name:hover { border-color: var(--edge); }
 .project-name:focus { background: var(--field); border-color: var(--accent); }
