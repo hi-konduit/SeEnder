@@ -1,10 +1,10 @@
 /** The Linux app: files stay where they are on disk and are read in pieces. The Rust side is in src-tauri/src/files.rs. */
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import type { ExportResult, Platform } from '../core/contracts'
+import { everyClip } from '../core/craft'
 import type { Asset, Id, Project, Rational } from '../core/types'
 import { drawLayer } from '../media/compositor'
-import { layersAt } from '../media/layers'
-import { missingMessage, renderPlan, type RenderPlan } from './render-plan'
+import { missingMessage, renderPlan, type PlanTitle, type RenderPlan } from './render-plan'
 import { unusedMedia } from './unused-media'
 
 interface Stream {
@@ -95,18 +95,15 @@ function find(asset: Asset) {
 }
 
 /** A title as the viewer draws it, on a see-through picture of the film's frame. */
-async function titlePicture(p: Project, plan: RenderPlan, clipId: Id): Promise<Blob> {
-  const canvas = new OffscreenCanvas(plan.box.width, plan.box.height)
+async function titlePicture(p: Project, plan: RenderPlan, { clip: id, transform, zoom }: PlanTitle): Promise<Blob> {
+  const canvas = new OffscreenCanvas(Math.round(plan.box.width * zoom), Math.round(plan.box.height * zoom))
   const ctx = canvas.getContext('2d')!
-  const fit = Math.min(plan.width / p.settings.width, plan.height / p.settings.height)
+  const fit = Math.min(plan.width / p.settings.width, plan.height / p.settings.height) * zoom
   ctx.setTransform(fit, 0, 0, fit, 0, 0)
-  for (let frame = 0; frame < plan.frames; frame++) {
-    const layer = layersAt(p, frame).find(l => l.clip.id === clipId)
-    if (!layer) continue
-    // Its strength changes from frame to frame and is in the plan.
-    drawLayer(ctx, { project: p, layers: [{ layer: { ...layer, opacity: 1, weight: 1 }, picture: null }] }, 0)
-    break
-  }
+  const clip = everyClip(p).find(c => c.id === id)!
+  // Its strength changes from frame to frame and is in the plan.
+  const layer = { clip, kind: 'title' as const, sourceFrame: 0, opacity: 1, weight: 1, transform: transform ?? { x: 0, y: 0, scale: 1, rotation: 0 } }
+  drawLayer(ctx, { project: p, layers: [{ layer, picture: null }] }, 0)
   return canvas.convertToBlob({ type: 'image/png' })
 }
 
@@ -161,8 +158,8 @@ export const desktop: Platform = {
     const cancel = () => void invoke('export_cancel', { job })
     signal.addEventListener('abort', cancel)
     try {
-      for (const [title, clipId] of plan.titles.entries()) {
-        const png = await titlePicture(p, plan, clipId)
+      for (const [title, wanted] of plan.titles.entries()) {
+        const png = await titlePicture(p, plan, wanted)
         await invoke('export_title', new Uint8Array(await png.arrayBuffer()), { headers: { job: String(job), title: String(title) } })
       }
       signal.throwIfAborted()

@@ -31,14 +31,15 @@ fn counter(dir: &Path, name: &str, rate: &str, frames: u32) -> Input {
 }
 
 fn layer(input: usize, seconds: f64, alpha: Vec<f64>) -> Layer {
-    Layer { kind: "video".into(), input, seconds, limit: 100.0, alpha, group: None, x: 32.0, y: 18.0, scale: 1.0, rotation: 0.0 }
+    Layer { kind: "video".into(), input, seconds, limit: 100.0, alpha, group: None, x: 32.0, y: 18.0, scale: 1.0, rotation: 0.0,
+        rate: 1.0, moves: Vec::new(), zoom: 1.0, lut: None, inner: Vec::new() }
 }
 
 fn plan(files: Vec<Input>, segments: Vec<Segment>) -> Plan {
     Plan {
         format: "mp4".into(), width: 64, height: 36, frame: Frame { width: 64, height: 36, x: 0, y: 0 },
         fps: Fps { num: 30, den: 1 }, frames: segments.iter().map(|s| s.frames).sum(),
-        video_bitrate: 2_000_000, audio_bitrate: 128_000, files, segments, sounds: Vec::new(),
+        video_bitrate: 2_000_000, audio_bitrate: 128_000, files, luts: Vec::new(), segments, sounds: Vec::new(),
     }
 }
 
@@ -226,4 +227,99 @@ fn a_frame_that_started_long_before_is_still_the_one_shown() {
     let want: Vec<f64> = (0..37).map(|n| if n >= 35 { 16.0 } else if n < 30 { 45.0 } else { (16 + 120 + n - 30) as f64 }).collect();
     assert_eq!(got.len(), 37);
     for (n, (g, w)) in got.iter().zip(&want).enumerate() { assert!((g - w).abs() < 0.8, "frame {n}: {g} instead of {w}") }
+}
+
+/// Every frame of a 64x36 render as luma rows.
+fn pictures(path: &Path) -> Vec<Vec<u8>> {
+    let raw = run(&["-i", path.to_str().unwrap(), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"]);
+    raw.chunks(64 * 36 * 3 / 2).map(|f| f[..64 * 36].to_vec()).collect()
+}
+
+#[test]
+fn plays_faster_backwards_and_holds() {
+    let dir = Scratch::new("speed");
+    let input = counter(&dir.0, "a.mp4", "30", 50);
+    let at = |frame: f64, rate: f64| Layer { rate, ..layer(0, frame / 30.0, vec![1.0]) };
+    let plan = plan(vec![input], vec![
+        Segment { frames: 6, layers: vec![at(3.0, 2.0)] },
+        Segment { frames: 6, layers: vec![at(20.0, 0.5)] },
+        Segment { frames: 6, layers: vec![at(30.0, -1.0)] },
+        Segment { frames: 4, layers: vec![at(40.0, 0.0)] },
+        Segment { frames: 4, layers: vec![at(4.0, -2.0)] },
+    ]);
+    let got = lumas(&rendered(&dir, &plan).0);
+    let want: Vec<f64> = [3, 5, 7, 9, 11, 13, 20, 20, 21, 21, 22, 22, 30, 29, 28, 27, 26, 25, 40, 40, 40, 40, 4, 2, 0, 0]
+        .iter().map(|&i| 16.0 + 4.0 * i as f64).collect();
+    assert_eq!(got.len(), want.len());
+    for (n, (g, w)) in got.iter().zip(&want).enumerate() { assert!((g - w).abs() < 1.5, "frame {n}: {g} instead of {w}: {got:?}") }
+}
+
+/// A grey square of 16x16 pixels in a still of 64x36, the rest see-through.
+fn square(dir: &Path) -> Input {
+    let path = dir.join("square.png");
+    run(&["-f", "lavfi", "-i", "color=white:s=64x36,format=rgba,geq=r=255:g=255:b=255:a='255*between(X,24,39)*between(Y,10,25)'", "-frames:v", "1", path.to_str().unwrap()]);
+    Input { path, name: "square.png".into() }
+}
+
+fn still(x: f64, y: f64, scale: f64) -> Layer {
+    Layer { kind: "image".into(), x, y, scale, ..layer(0, 0.0, vec![1.0]) }
+}
+
+/// The middle of what is lit, and how much of the frame it covers in pixels.
+fn weight(frame: &[u8]) -> (f64, f64, f64) {
+    let (mut x, mut y, mut all) = (0.0, 0.0, 0.0);
+    for (i, &v) in frame.iter().enumerate() {
+        let lit = (v as f64 - 16.0).max(0.0) / 219.0;
+        x += lit * ((i % 64) as f64 + 0.5);
+        y += lit * ((i / 64) as f64 + 0.5);
+        all += lit;
+    }
+    (x / all, y / all, all)
+}
+
+#[test]
+fn a_moving_picture_goes_by_parts_of_a_pixel_to_where_the_plan_says() {
+    let dir = Scratch::new("move");
+    // A pan of a tenth of a pixel a frame, then a slow zoom.
+    let pan = Layer { moves: (0..20).map(|i| [28.0 + 0.1 * i as f64, 18.0, 1.0, 0.0]).collect(), ..still(0.0, 0.0, 1.0) };
+    let zoom = Layer { moves: (0..20).map(|i| [32.0, 18.0, 1.0 + 0.01 * i as f64, 0.0]).collect(), zoom: 1.19, ..still(0.0, 0.0, 1.0) };
+    let p = plan(vec![square(&dir.0)], vec![Segment { frames: 20, layers: vec![pan] }, Segment { frames: 20, layers: vec![zoom] }]);
+    let got = pictures(&rendered(&dir, &p).0);
+    for i in 0..20 {
+        let (x, y, area) = weight(&got[i]);
+        assert!((x - (28.0 + 0.1 * i as f64)).abs() < 0.15 && (y - 18.0).abs() < 0.15, "pan {i}: {x} {y}");
+        assert!((area - 256.0).abs() < 8.0, "pan {i}: {area}");
+        let (x, y, area) = weight(&got[20 + i]);
+        let want = 256.0 * (1.0 + 0.01 * i as f64).powi(2);
+        assert!((x - 32.0).abs() < 0.15 && (y - 18.0).abs() < 0.15, "zoom {i}: {x} {y}");
+        assert!((area - want).abs() < 9.0, "zoom {i}: {area} instead of {want}");
+        // It only ever grows: no jumping to and fro between whole pixels.
+        if i > 0 { assert!(area > weight(&got[19 + i]).2, "zoom {i} did not grow") }
+    }
+}
+
+#[test]
+fn a_compound_is_one_picture_with_its_own_place_strength_and_colour() {
+    let dir = Scratch::new("compound");
+    let inner = Layer { x: 40.0, ..still(0.0, 18.0, 1.0) };
+    let group = |alpha: f64, scale: f64, lut| Layer {
+        kind: "compound".into(), alpha: vec![alpha], scale, lut, inner: vec![inner.clone()], ..layer(0, 0.0, vec![1.0])
+    };
+    let mut p = plan(vec![square(&dir.0)], vec![
+        Segment { frames: 2, layers: vec![group(1.0, 1.0, None)] },
+        Segment { frames: 2, layers: vec![group(0.5, 0.5, None)] },
+        // Turned to negative: the white square goes black on the grey underneath, and nothing around it changes.
+        Segment { frames: 2, layers: vec![still(32.0, 18.0, 4.0), group(1.0, 1.0, Some(0))] },
+    ]);
+    let mut cube = "LUT_3D_SIZE 2\n".to_string();
+    for i in 0..8 { let _ = writeln!(cube, "{} {} {}", 1 - i % 2, 1 - i / 2 % 2, 1 - i / 4); }
+    p.luts = vec![cube];
+    let got = pictures(&rendered(&dir, &p).0);
+    let (x, y, area) = weight(&got[0]);
+    assert!((x - 40.0).abs() < 0.1 && (y - 18.0).abs() < 0.1 && (area - 256.0).abs() < 4.0, "{x} {y} {area}");
+    // Half the size about the middle of the frame, half as strong.
+    let (x, _, area) = weight(&got[2]);
+    assert!((x - 36.0).abs() < 0.3 && (area - 32.0).abs() < 3.0, "{x} {area}");
+    let at = |frame: &[u8], x: usize, y: usize| frame[y * 64 + x];
+    assert!(at(&got[4], 40, 18) < 18 && at(&got[4], 24, 18) > 232, "{} {}", at(&got[4], 40, 18), at(&got[4], 24, 18));
 }

@@ -3,21 +3,24 @@
  * and what is heard from soundsOf(), so the file cannot disagree with the viewer about who is on screen, how
  * strongly, or how loud.
  */
+import { cubeText, isNeutral } from '../core/color'
 import type { ExportOptions } from '../core/contracts'
 import { projectDuration } from '../core/ops'
 import { fpsOf, toSeconds } from '../core/time'
-import type { Id, Project } from '../core/types'
+import type { Clip, Id, Project, Transform } from '../core/types'
 import { layersAt, type Layer } from '../media/layers'
 import { soundsOf } from '../media/sound'
 
 export const RATE = 48000
 
 export interface PlanLayer {
-  kind: 'video' | 'image' | 'title'
+  kind: 'video' | 'image' | 'title' | 'compound'
   /** Index into `files`, or into `titles` for a title. */
   input: number
   /** Seconds of the source at the segment's first frame. Below 0 and past `limit` the end frame is held. */
   seconds: number
+  /** Seconds of the source per second of the film: 1 as filmed, below 0 backwards, 0 a held frame. */
+  rate: number
   limit: number
   /** Opacity with fades and dissolve share: one number, or one per frame of the segment. */
   alpha: number[]
@@ -28,7 +31,17 @@ export interface PlanLayer {
   y: number
   scale: number
   rotation: number
+  /** For a clip with animated place, size or turn: x, y, scale and rotation for every frame of the segment. */
+  moves?: [number, number, number, number][]
+  /** The largest size the clip ever has, so that its picture is made sharp enough once. */
+  zoom: number
+  /** Index into `luts`. */
+  lut?: number
+  /** What is inside a compound, bottom first. */
+  inner?: PlanLayer[]
 }
+/** A title to draw: with its place in the picture, or (null) without, because the plan moves it. `zoom` times the box. */
+export interface PlanTitle { clip: Id; transform: Transform | null; zoom: number }
 export interface PlanSegment { frames: number; layers: PlanLayer[] }
 export interface PlanSound {
   file: number
@@ -52,8 +65,9 @@ export interface RenderPlan {
   videoBitrate: number
   audioBitrate: number
   files: { assetId: Id; path: string; name: string }[]
-  /** Title clips, to be drawn as pictures of the box's size. */
-  titles: Id[]
+  titles: PlanTitle[]
+  /** .cube files, one for each different colour setting. */
+  luts: string[]
   segments: PlanSegment[]
   sounds: PlanSound[]
 }
@@ -83,47 +97,92 @@ export function renderPlan(p: Project, o: ExportOptions): RenderPlan {
     return i
   }
 
-  const titles: Id[] = []
+  const titles: PlanTitle[] = []
+  const luts: string[] = []
+  const graded = new Map<string, number>()
+  const lutOf = (clip: Clip) => {
+    if (clip.kind === 'title' || isNeutral(clip.color)) return undefined
+    const key = JSON.stringify(clip.color)
+    if (!graded.has(key)) graded.set(key, luts.push(cubeText(clip.color!, p.luts, clip.name)) - 1)
+    return graded.get(key)
+  }
+  const animated = (c: Clip) => !!(c.keys?.x || c.keys?.y || c.keys?.scale || c.keys?.rotation)
+  const zoomOf = (c: Clip) => Math.min(4, 8192 / Math.max(boxW, boxH), Math.max(...(c.keys?.scale?.map(k => k.value) ?? [c.transform.scale])))
+  const moveOf = (t: Transform): [number, number, number, number] =>
+    [round((W / 2 + t.x * H) * fit), round((H / 2 + t.y * H) * fit), round(t.scale), round(t.rotation)]
+
   const planLayer = (l: Layer): PlanLayer => {
-    let input: number
+    let input = 0
+    const moving = animated(l.clip)
+    // A title that holds still is drawn with its place, size and turn already in it.
+    const baked = l.kind === 'title' && !moving
     if (l.kind === 'title') {
-      input = titles.indexOf(l.clip.id)
-      if (input < 0) input = titles.push(l.clip.id) - 1
+      input = titles.findIndex(t => t.clip === l.clip.id)
+      if (input < 0) input = titles.push({ clip: l.clip.id, transform: baked ? l.clip.transform : null, zoom: baked ? 1 : Math.max(1, zoomOf(l.clip)) }) - 1
+    } else if (l.kind === 'compound') {
+      if (!l.inner) missing.add(l.clip.name)
     } else input = fileOf(l.assetId, l.clip.name)
     const asset = l.assetId ? p.assets[l.assetId] : undefined
-    const t = l.transform
-    // A title's picture already has its place, size and turn in it.
-    const title = l.kind === 'title'
+    const [x, y, scale, rotation] = baked ? [boxW / 2, boxH / 2, 1, 0] : moveOf(l.transform)
     return {
       kind: l.kind, input,
       seconds: l.kind === 'video' ? toSeconds(l.sourceFrame, fps) : 0,
+      rate: 1,
       limit: l.kind === 'video' ? Math.max(0, (asset?.seconds ?? 0) - 0.001) : 0,
       alpha: [],
       group: l.group,
-      x: title ? boxW / 2 : (W / 2 + t.x * H) * fit,
-      y: title ? boxH / 2 : (H / 2 + t.y * H) * fit,
-      scale: title ? 1 : t.scale,
-      rotation: title ? 0 : t.rotation,
+      x, y, scale, rotation,
+      ...(moving && { moves: [] }),
+      zoom: baked ? 1 : zoomOf(l.clip),
+      lut: lutOf(l.clip),
+      ...(l.kind === 'compound' && { inner: (l.inner ?? []).map(planLayer) }),
     }
   }
 
-  // A segment is a run of frames with the same things on screen.
+  // Backwards, FFmpeg holds a whole run of frames to turn it round, so the runs are kept short: about 200 MB of them.
+  const longestBackwards = (assetId: Id | undefined) => {
+    const a = assetId ? p.assets[assetId] : undefined
+    return Math.max(4, Math.min(30, Math.floor(200e6 / ((a?.width ?? 1920) * (a?.height ?? 1080) * 3))))
+  }
+  const shape = (layers: Layer[]): unknown[] => layers.map(l => [l.clip.id, l.group, l.inner && shape(l.inner)])
+  /** Whether every clip can go on in this segment: its speed is as it was, and a run backwards is not too long. */
+  const goesOn = (planned: PlanLayer[], layers: Layer[], before: Layer[], done: number): boolean => layers.every((l, i) => {
+    if (l.inner) return goesOn(planned[i].inner!, l.inner, before[i].inner!, done)
+    if (l.kind !== 'video') return true
+    const step = l.sourceFrame - before[i].sourceFrame
+    if (done > 1) return Math.abs(step - planned[i].rate) < 1e-6 && !(step < 0 && done >= longestBackwards(l.assetId))
+    planned[i].rate = round(step)
+    return true
+  })
+  const add = (planned: PlanLayer[], layers: Layer[]) => layers.forEach((l, i) => {
+    planned[i].alpha.push(round(l.opacity * l.weight))
+    planned[i].moves?.push(moveOf(l.transform))
+    if (l.inner) add(planned[i].inner!, l.inner)
+  })
+
+  // A segment is a run of frames with the same things on screen at the same speeds.
   const segments: PlanSegment[] = []
   let same = ''
+  let before: Layer[] = []
   for (let frame = 0; frame < frames; frame++) {
     const layers = layersAt(p, frame)
-    const now = JSON.stringify(layers.map(l => [l.clip.id, l.group]))
-    if (!segments.length || now !== same) segments.push({ frames: 0, layers: layers.map(planLayer) })
+    const now = JSON.stringify(shape(layers))
+    let segment = segments[segments.length - 1]
+    if (!segment || now !== same || !goesOn(segment.layers, layers, before, segment.frames))
+      segments.push((segment = { frames: 0, layers: layers.map(planLayer) }))
     same = now
-    const segment = segments[segments.length - 1]
+    before = layers
     segment.frames++
-    layers.forEach((l, i) => segment.layers[i].alpha.push(round(l.opacity * l.weight)))
+    add(segment.layers, layers)
   }
-  for (const segment of segments) {
-    // What cannot be seen is not decoded.
-    segment.layers = segment.layers.filter(l => l.scale > 0 && l.alpha.some(a => a > 0))
-    for (const l of segment.layers) if (l.alpha.every(a => a === l.alpha[0])) l.alpha.length = 1
-  }
+  // What cannot be seen is not decoded.
+  const tidy = (layers: PlanLayer[]): PlanLayer[] => layers
+    .filter(l => (l.moves ? l.moves.some(m => m[2] > 0) : l.scale > 0) && l.alpha.some(a => a > 0))
+    .map(l => {
+      if (l.alpha.every(a => a === l.alpha[0])) l.alpha.length = 1
+      return l.inner ? { ...l, inner: tidy(l.inner) } : l
+    })
+  for (const segment of segments) segment.layers = tidy(segment.layers)
 
   const sounds = soundsOf(p).filter(s => s.to > s.from).map(({ key: _, assetId, ...s }) => ({ ...s, file: fileOf(assetId, assetId) }))
 
@@ -133,7 +192,7 @@ export function renderPlan(p: Project, o: ExportOptions): RenderPlan {
     box: { width: boxW, height: boxH, x: Math.floor((width - boxW) / 2), y: Math.floor((height - boxH) / 2) },
     fps, frames,
     videoBitrate: o.videoBitrate, audioBitrate: o.audioBitrate,
-    files, titles, segments, sounds,
+    files, titles, luts, segments, sounds,
   }
 }
 
