@@ -1,0 +1,681 @@
+//! Renders a render plan (src/platform/render-plan.ts) with FFmpeg, straight from the original files.
+//!
+//! One FFmpeg process encodes the whole film and reads raw frames from a pipe. The frames come from one short FFmpeg
+//! process per segment (a run of frames with the same things on screen), so that however many clips there are, only the
+//! files on screen are open. The sound is mixed first, a stretch at a time, into one raw file.
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    fs,
+    io::{BufRead, BufReader},
+    os::{fd::OwnedFd, unix::fs::DirBuilderExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{AppHandle, Manager, State, ipc::{Channel, InvokeBody, Request}};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::files::Allowed;
+
+type Result<T> = std::result::Result<T, String>;
+fn text(e: impl std::fmt::Display) -> String { e.to_string() }
+
+const RATE: u64 = 48_000;
+const CANCELLED: &str = "Export cancelled";
+/// Sounds mixed by one process, and the longest stretch it mixes.
+const SOUNDS_AT_ONCE: usize = 24;
+const LONGEST_STRETCH: u64 = 60 * RATE;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub format: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(rename = "box")]
+    pub frame: Frame,
+    pub fps: Fps,
+    pub frames: u64,
+    pub video_bitrate: u64,
+    pub audio_bitrate: u64,
+    pub files: Vec<Input>,
+    pub segments: Vec<Segment>,
+    pub sounds: Vec<Sound>,
+}
+#[derive(Deserialize)]
+pub struct Frame { pub width: u32, pub height: u32, pub x: u32, pub y: u32 }
+#[derive(Deserialize, Clone, Copy)]
+pub struct Fps { pub num: u64, pub den: u64 }
+#[derive(Deserialize)]
+pub struct Input { pub path: PathBuf, pub name: String }
+#[derive(Deserialize)]
+pub struct Segment { pub frames: u64, pub layers: Vec<Layer> }
+#[derive(Deserialize, Clone)]
+pub struct Layer {
+    pub kind: String,
+    pub input: usize,
+    pub seconds: f64,
+    pub limit: f64,
+    pub alpha: Vec<f64>,
+    pub group: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    pub rotation: f64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sound {
+    pub file: usize,
+    pub from: f64,
+    pub to: f64,
+    pub source: f64,
+    pub level: f64,
+    pub fade_in: [f64; 2],
+    pub fade_out: [f64; 2],
+    pub cross_in: [f64; 2],
+    pub cross_out: [f64; 2],
+}
+
+/// What FFmpeg needs to know about a file beyond the plan.
+#[derive(Default, Clone)]
+pub struct Facts {
+    /// The file's own timestamp of source second 0.
+    origin: f64,
+    /// HD video that does not say which colours it uses is taken as BT.709.
+    assume_709: bool,
+    channels: u32,
+}
+
+fn facts(path: &Path) -> Result<Facts> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=start_time:stream=codec_type,height,color_space,channels", "-of", "json"])
+        .arg(file_arg(path))
+        .output().map_err(|e| format!("ffprobe did not start, is ffmpeg installed? {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let probe: Value = serde_json::from_slice(&out.stdout).map_err(text)?;
+    let streams = probe["streams"].as_array().cloned().unwrap_or_default();
+    let of = |kind: &str| streams.iter().find(|s| s["codec_type"] == kind);
+    let video = of("video");
+    Ok(Facts {
+        origin: probe["format"]["start_time"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0).max(0.0),
+        assume_709: video.is_some_and(|v| {
+            v["height"].as_u64().unwrap_or(0) >= 720 && matches!(v["color_space"].as_str(), None | Some("unknown"))
+        }),
+        channels: of("audio").and_then(|a| a["channels"].as_u64()).unwrap_or(2) as u32,
+    })
+}
+
+/// Never read as an option or another protocol, whatever the file is called.
+fn file_arg(path: &Path) -> std::ffi::OsString {
+    let mut s = std::ffi::OsString::from("file:");
+    s.push(path);
+    s
+}
+
+fn ffmpeg() -> Command {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    c
+}
+
+// ---- picture ---------------------------------------------------------------------------------------------------------
+
+/// Inputs, filter graph and command files of one segment.
+struct Graph { inputs: Vec<std::ffi::OsString>, filters: String, commands: Vec<(String, String)> }
+
+fn graph(plan: &Plan, facts: &[Facts], segment: &Segment) -> Result<Graph> {
+    let (fps, n) = (plan.fps, segment.frames);
+    let rate = format!("{}/{}", fps.num, fps.den);
+    let seconds = n as f64 * fps.den as f64 / fps.num as f64;
+    let (w, h) = (plan.frame.width, plan.frame.height);
+    let mut g = Graph { inputs: Vec::new(), filters: String::new(), commands: Vec::new() };
+    let canvas = |colour: &str, format: &str| format!("color=c={colour}:s={w}x{h}:r={rate},format={format},trim=end_frame={n}");
+    let _ = writeln!(g.filters, "{}[base0];", canvas("black", "gbrp"));
+
+    for (i, layer) in segment.layers.iter().enumerate() {
+        let mut chain = format!("[{i}:v:0]");
+        let mut matrix = "auto";
+        match layer.kind.as_str() {
+            "title" => {
+                g.inputs.extend(["-i".into(), format!("title{}.png", layer.input).into()]);
+            }
+            "image" => {
+                let input = plan.files.get(layer.input).ok_or("bad plan")?;
+                // A % in a picture's name would otherwise be read as a numbered sequence.
+                if input.name.contains('%') { g.inputs.extend(["-pattern_type".into(), "none".into()]) }
+                g.inputs.extend(["-i".into(), file_arg(&input.path)]);
+            }
+            _ => {
+                let input = plan.files.get(layer.input).ok_or("bad plan")?;
+                let f = &facts[layer.input];
+                if f.assume_709 { matrix = "bt709" }
+                // The reader holds the first frame before the file and the last one after it.
+                let wanted = layer.seconds.max(0.0).min(layer.limit);
+                let seek = (wanted - 0.5).max(0.0);
+                if seek > 0.0 {
+                    // Every frame from the key frame on: the one on screen may have started long before (screen
+                    // recordings), and an exact seek would throw it away.
+                    g.inputs.extend(["-noaccurate_seek".into(), "-ss".into(), format!("{seek:.6}").into()]);
+                }
+                g.inputs.extend(["-t".into(), format!("{:.6}", wanted - seek + seconds + 2.0).into(), "-i".into(), file_arg(&input.path)]);
+                // The viewer shows the last frame that has started half a millisecond after the asked time.
+                let shift = f.origin + layer.seconds + 0.0005;
+                let last = f.origin + layer.limit + 0.0005;
+                let pad = seconds + (layer.seconds - layer.limit).max(0.0) + 2.0;
+                let _ = write!(
+                    chain,
+                    "select='lte(t,{last:.6})',settb=AVTB,setpts=PTS-({shift_us}),tpad=stop_mode=clone:stop_duration={pad:.3},fps=fps={rate}:start_time=0:round=up,trim=end_frame={n},",
+                    shift_us = (shift * 1e6).round() as i64,
+                );
+            }
+        }
+        // Fitted inside the frame, then the clip's scale. A title picture is already the frame's size.
+        let k = format!("min({w}/(iw*sar),{h}/ih)*{}", layer.scale);
+        if layer.kind == "title" {
+            chain.push_str("format=gbrap");
+        } else {
+            let _ = write!(
+                chain,
+                "scale=w='max(1,round(iw*sar*{k}))':h='max(1,round(ih*{k}))':in_color_matrix={matrix}:flags=bicubic+accurate_rnd+full_chroma_int,format=gbrap,setsar=1"
+            );
+        }
+        if layer.rotation.rem_euclid(360.0) != 0.0 {
+            let a = layer.rotation.to_radians();
+            let _ = write!(chain, ",rotate=a={a}:ow='rotw({a})':oh='roth({a})':c=black@0");
+        }
+        if layer.kind != "video" {
+            let _ = write!(chain, ",trim=end_frame=1,loop=loop=-1:size=1,settb={}/{},setpts=N,fps={rate},trim=end_frame={n}", fps.den, fps.num);
+        }
+        let first = *layer.alpha.first().ok_or("bad plan")?;
+        if layer.alpha.len() > 1 {
+            // A fade or a dissolve: the strength of every frame is sent to the filter just ahead of it.
+            let mut commands = String::new();
+            let mut was = first;
+            for (frame, &alpha) in layer.alpha.iter().enumerate().skip(1) {
+                if alpha == was { continue }
+                was = alpha;
+                let at = (frame as f64 - 0.5) * fps.den as f64 / fps.num as f64;
+                let _ = writeln!(commands, "{at:.6} colorchannelmixer@a{i} aa {alpha};");
+            }
+            let file = format!("alpha{i}.cmd");
+            let _ = write!(chain, ",sendcmd=f={file},colorchannelmixer@a{i}=aa={first}");
+            g.commands.push((file, commands));
+        } else if first < 1.0 {
+            let _ = write!(chain, ",colorchannelmixer=aa={first}");
+        }
+        let _ = writeln!(g.filters, "{chain}[l{i}];");
+    }
+
+    let place = |layer: &Layer| {
+        format!("overlay=x='floor({}-overlay_w/2+0.5)':y='floor({}-overlay_h/2+0.5)':format=gbrp", layer.x, layer.y)
+    };
+    let (mut base, mut i) = (0, 0);
+    while i < segment.layers.len() {
+        let layer = &segment.layers[i];
+        let together = match &layer.group {
+            Some(group) => segment.layers[i..].iter().take_while(|l| l.group.as_ref() == Some(group)).count(),
+            None => 1,
+        };
+        if together == 1 {
+            let _ = writeln!(g.filters, "[base{base}][l{i}]{}[base{}];", place(layer), base + 1);
+        } else {
+            // Cross dissolve: A*(1-t) + B*t, added together and then laid over what is below. On black, each layer
+            // comes out multiplied by its alpha; the same layer in white gives the alpha itself.
+            for (j, l) in segment.layers.iter().enumerate().skip(i).take(together) {
+                let _ = writeln!(g.filters, "[l{j}]split[c{j}][w{j}];\n{}[cb{j}];\n{}[ab{j}];", canvas("black", "gbrp"), canvas("black", "gbrp"));
+                let _ = writeln!(g.filters, "[cb{j}][c{j}]{}[colour{j}];", place(l));
+                let _ = writeln!(g.filters, "[w{j}]lutrgb=r=255:g=255:b=255[white{j}];\n[ab{j}][white{j}]{}[alpha{j}];", place(l));
+            }
+            for part in ["colour", "alpha"] {
+                let mut sum = format!("[{part}{i}]");
+                for j in i + 1..i + together {
+                    let _ = writeln!(g.filters, "{sum}[{part}{j}]blend=all_mode=addition[{part}sum{j}];");
+                    sum = format!("[{part}sum{j}]");
+                }
+                let _ = writeln!(g.filters, "{sum}null[{part}all{i}];");
+            }
+            let _ = writeln!(g.filters, "[alphaall{i}]negate[hole{i}];\n[base{base}][hole{i}]blend=all_mode=multiply[under{i}];");
+            let _ = writeln!(g.filters, "[under{i}][colourall{i}]blend=all_mode=addition[base{}];", base + 1);
+        }
+        base += 1;
+        i += together;
+    }
+    let _ = write!(
+        g.filters,
+        "[base{base}]pad={}:{}:{}:{}:black,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p[v]",
+        plan.width, plan.height, plan.frame.x, plan.frame.y
+    );
+    Ok(g)
+}
+
+// ---- sound -----------------------------------------------------------------------------------------------------------
+
+/// gainAt() of src/media/sound.ts as an FFmpeg expression of `t`, the seconds since `start`.
+fn gain(s: &Sound, start: f64) -> String {
+    let ramp = |[from, length]: [f64; 2]| format!("clip((t+{:.9})/{length:.9},0,1)", start - from);
+    let mut g = format!("{}", s.level);
+    if s.fade_in[1] > 0.0 { let _ = write!(g, "*{}", ramp(s.fade_in)); }
+    if s.fade_out[1] > 0.0 { let _ = write!(g, "*(1-{})", ramp(s.fade_out)); }
+    if s.cross_in[1] > 0.0 { let _ = write!(g, "*sin({}*PI/2)", ramp(s.cross_in)); }
+    if s.cross_out[1] > 0.0 { let _ = write!(g, "*cos({}*PI/2)", ramp(s.cross_out)); }
+    g
+}
+
+fn samples(seconds: f64) -> u64 { (seconds * RATE as f64).round().max(0.0) as u64 }
+
+/// The stretch of the timeline [from, to) in samples: inputs and filter graph.
+fn sound_graph(plan: &Plan, facts: &[Facts], sounds: &[&Sound], from: u64, to: u64) -> Result<Graph> {
+    let mut g = Graph { inputs: Vec::new(), filters: String::new(), commands: Vec::new() };
+    let _ = writeln!(g.filters, "anullsrc=r={RATE}:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample={}[quiet];", to - from);
+    let mut mixed = String::from("[quiet]");
+    let mut used = 0;
+    for s in sounds {
+        let first = from.max(samples(s.from));
+        let last = to.min(samples(s.to));
+        if last <= first { continue }
+        let input = plan.files.get(s.file).ok_or("bad plan")?;
+        let f = &facts[s.file];
+        let i = used;
+        used += 1;
+        // Seconds into the file at the first sample wanted here.
+        let at = s.source + (first as f64 / RATE as f64 - s.from);
+        let seek = (at - 0.5).max(0.0);
+        if seek > 0.0 { g.inputs.extend(["-ss".into(), format!("{seek:.6}").into()]) }
+        let length = last - first;
+        g.inputs.extend(["-t".into(), format!("{:.6}", at - seek + length as f64 / RATE as f64 + 1.0).into(), "-i".into(), file_arg(&input.path)]);
+        let stereo = match f.channels {
+            1 => "c0=c0|c1=c0",
+            // Surround: the centre channel carries the voices.
+            5.. => "c0=c0+0.707*c2|c1=c1+0.707*c2",
+            _ => "c0=c0|c1=c1",
+        };
+        let start = first as f64 / RATE as f64;
+        let level = if s.fade_in[1] > 0.0 || s.fade_out[1] > 0.0 || s.cross_in[1] > 0.0 || s.cross_out[1] > 0.0 {
+            let g = gain(s, start);
+            format!("aeval=exprs='val(0)*{g}|val(1)*{g}':c=same")
+        } else {
+            format!("volume={}:precision=float", s.level)
+        };
+        let _ = writeln!(
+            g.filters,
+            "[{i}:a:0]asetpts=PTS-({origin})/TB,aresample={RATE}:async=1:first_pts=0,pan=stereo|{stereo},aformat=sample_fmts=fltp,apad,atrim=end_sample={length},asetpts=N/SR/TB,{level},adelay=delays={delay}S:all=1[s{i}];",
+            origin = f.origin + at,
+            delay = first - from,
+        );
+        let _ = write!(mixed, "[s{i}]");
+    }
+    if used == 0 {
+        g.filters.push_str("[quiet]anull[a]");
+    } else {
+        let _ = write!(g.filters, "{mixed}amix=inputs={}:duration=first:normalize=0,asoftclip=type=hard[a]", used + 1);
+    }
+    Ok(g)
+}
+
+/// Stretches that each have few enough sounds in them to open at once.
+fn stretches(sounds: &[Sound], total: u64) -> Vec<(u64, u64, Vec<&Sound>)> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    while from < total {
+        let mut to = total.min(from + LONGEST_STRETCH);
+        loop {
+            let here: Vec<&Sound> = sounds.iter().filter(|s| samples(s.from) < to && samples(s.to) > from).collect();
+            if here.len() <= SOUNDS_AT_ONCE || to - from <= RATE {
+                all.push((from, to, here));
+                break;
+            }
+            to = from + (to - from) / 2;
+        }
+        from = to;
+    }
+    all
+}
+
+// ---- encoders --------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Encoder { Nvenc, Vaapi(PathBuf), Qsv, X264, Vp9 }
+
+impl Encoder {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Encoder::Nvenc => "h264_nvenc",
+            Encoder::Vaapi(_) => "h264_vaapi",
+            Encoder::Qsv => "h264_qsv",
+            Encoder::X264 => "libx264",
+            Encoder::Vp9 => "libvpx-vp9",
+        }
+    }
+    fn hardware(&self) -> bool { matches!(self, Encoder::Nvenc | Encoder::Vaapi(_) | Encoder::Qsv) }
+    /// Arguments that come before the inputs.
+    fn device(&self) -> Vec<std::ffi::OsString> {
+        match self {
+            Encoder::Vaapi(device) => vec!["-vaapi_device".into(), device.into()],
+            _ => Vec::new(),
+        }
+    }
+    /// The end of the video filter chain, after the colours are labelled.
+    fn upload(&self) -> &'static str {
+        match self {
+            Encoder::Vaapi(_) => ",format=nv12,hwupload",
+            Encoder::Qsv => ",format=nv12",
+            _ => "",
+        }
+    }
+    fn args(&self, bitrate: u64) -> Vec<String> {
+        let mut a: Vec<String> = vec!["-c:v".into(), self.name().into()];
+        a.extend(["-b:v".into(), bitrate.to_string()]);
+        match self {
+            Encoder::X264 => a.extend(["-preset".into(), "medium".into()]),
+            Encoder::Vp9 => a.extend(["-deadline", "good", "-cpu-used", "4", "-row-mt", "1"].map(String::from)),
+            _ => a.extend(["-maxrate".into(), (bitrate * 3 / 2).to_string(), "-bufsize".into(), (bitrate * 2).to_string()]),
+        }
+        a
+    }
+}
+
+const COLOURS: &str = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+
+/// Whether this computer can really do it: one frame of the export's size is encoded.
+fn works(e: &Encoder, plan: &Plan) -> bool {
+    let mut c = ffmpeg();
+    c.args(e.device())
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("color=c=black:s={}x{}:r=30,format=yuv420p", plan.width, plan.height))
+        .arg("-vf").arg(format!("{COLOURS}{}", e.upload()))
+        .args(e.args(plan.video_bitrate))
+        .args(["-frames:v", "1", "-f", "null", "-"]);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+fn hardware_encoder(plan: &Plan) -> Option<Encoder> {
+    if std::env::var_os("SEENDER_NO_HARDWARE").is_some() { return None }
+    let mut all = vec![Encoder::Nvenc];
+    let mut devices: Vec<PathBuf> = fs::read_dir("/dev/dri").into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD")))
+        .collect();
+    devices.sort();
+    all.extend(devices.into_iter().map(Encoder::Vaapi));
+    all.push(Encoder::Qsv);
+    all.into_iter().find(|e| works(e, plan))
+}
+
+// ---- running ---------------------------------------------------------------------------------------------------------
+
+/// Kill and reap, so that nothing is left behind.
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait(child: &mut Running, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<ExitStatus> {
+    loop {
+        if cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()) }
+        if let Some(status) = child.0.try_wait().map_err(text)? { return Ok(status) }
+        tick();
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The last lines FFmpeg said.
+fn said(log: &Path) -> String {
+    let all = fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(6)..].join("\n")
+}
+
+/// Write the graph beside the command files and start FFmpeg in that folder, so that no name needs escaping.
+fn prepare(dir: &Path, g: &Graph) -> Result<Command> {
+    fs::write(dir.join("graph.txt"), &g.filters).map_err(text)?;
+    for (name, body) in &g.commands { fs::write(dir.join(name), body).map_err(text)? }
+    let mut c = ffmpeg();
+    // -copyts: after a seek the frames keep the file's own timestamps, which the filters work with.
+    c.current_dir(dir).args(["-nostdin", "-copyts"]).args(&g.inputs).args(["-/filter_complex", "graph.txt"]);
+    Ok(c)
+}
+
+fn mix_sound(plan: &Plan, facts: &[Facts], dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f64, &str)) -> Result<PathBuf> {
+    let total = (plan.frames as u128 * RATE as u128 * plan.fps.den as u128 + plan.fps.num as u128 / 2) / plan.fps.num as u128;
+    let total = total as u64;
+    let mixed = dir.join("sound.raw");
+    let mut out = fs::File::create(&mixed).map_err(text)?;
+    for (from, to, sounds) in stretches(&plan.sounds, total) {
+        let g = sound_graph(plan, facts, &sounds, from, to)?;
+        let part = dir.join("part.raw");
+        let log = dir.join("sound.log");
+        let child = prepare(dir, &g)?
+            .args(["-map", "[a]", "-f", "f32le", "-ar", "48000", "-ac", "2", "part.raw"])
+            .stdout(Stdio::null()).stderr(fs::File::create(&log).map_err(text)?)
+            .spawn().map_err(|e| format!("ffmpeg did not start, is it installed? {e}"))?;
+        if !wait(&mut Running(child), cancel, || {})?.success() {
+            return Err(format!("FFmpeg could not mix the sound.\n{}", said(&log)));
+        }
+        std::io::copy(&mut fs::File::open(&part).map_err(text)?, &mut out).map_err(text)?;
+        progress(0.05 * to as f64 / total as f64, "Mixing the sound");
+    }
+    Ok(mixed)
+}
+
+enum Failed { Encoder(String), Other(String) }
+impl From<String> for Failed {
+    fn from(e: String) -> Self { Failed::Other(e) }
+}
+
+/// One whole pass over the film with this encoder.
+#[allow(clippy::too_many_arguments)]
+fn encode(plan: &Plan, facts: &[Facts], dir: &Path, sound: &Path, part: &Path, encoder: &Encoder, cancel: &AtomicBool, progress: &dyn Fn(f64, &str)) -> std::result::Result<(), Failed> {
+    let log = dir.join("encoder.log");
+    let webm = plan.format == "webm";
+    let mut c = ffmpeg();
+    c.args(encoder.device())
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size"]).arg(format!("{}x{}", plan.width, plan.height))
+        .arg("-framerate").arg(format!("{}/{}", plan.fps.num, plan.fps.den))
+        .args(["-i", "pipe:0", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i"]).arg(sound)
+        .args(["-map", "0:v", "-map", "1:a", "-vf"]).arg(format!("{COLOURS}{}", encoder.upload()))
+        .args(encoder.args(plan.video_bitrate))
+        .args(["-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
+        .args(["-c:a", if webm { "libopus" } else { "aac" }, "-b:a"]).arg(plan.audio_bitrate.to_string())
+        .args(["-ar", "48000", "-ac", "2"]);
+    if webm { c.args(["-f", "webm"]); } else { c.args(["-movflags", "+faststart", "-f", "mp4"]); }
+    c.args(["-progress", "pipe:1", "-nostats"]).arg(file_arg(part));
+    let child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(fs::File::create(&log).map_err(text)?)
+        .spawn().map_err(|e| format!("ffmpeg did not start, is it installed? {e}"))?;
+    let mut child = Running(child);
+
+    let done = Arc::new(AtomicU64::new(0));
+    let lines = BufReader::new(child.0.stdout.take().expect("piped"));
+    let counted = done.clone();
+    let reader = thread::spawn(move || {
+        for line in lines.lines().map_while(std::result::Result::ok) {
+            if let Some(n) = line.strip_prefix("frame=").and_then(|n| n.trim().parse().ok()) { counted.store(n, Ordering::Relaxed) }
+        }
+    });
+    let report = || {
+        let n = done.load(Ordering::Relaxed);
+        progress(0.05 + 0.94 * n as f64 / plan.frames as f64, &format!("Frame {n} of {}", plan.frames));
+    };
+
+    let pipe: OwnedFd = OwnedFd::from(child.0.stdin.take().expect("piped"));
+    let mut broken = None;
+    for segment in &plan.segments {
+        let g = graph(plan, facts, segment)?;
+        let seg_log = dir.join("segment.log");
+        let mut c = prepare(dir, &g)?;
+        c.args(["-map", "[v]", "-frames:v"]).arg(segment.frames.to_string())
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
+            .stdout(Stdio::from(pipe.try_clone().map_err(text)?))
+            .stderr(fs::File::create(&seg_log).map_err(text)?);
+        let seg = c.spawn().map_err(|e| format!("ffmpeg did not start: {e}"))?;
+        // The command holds its own end of the pipe until it is dropped.
+        drop(c);
+        if !wait(&mut Running(seg), cancel, report)?.success() {
+            broken = Some(said(&seg_log));
+            break;
+        }
+    }
+    // No more frames: the encoder finishes the file.
+    drop(pipe);
+    let status = wait(&mut child, cancel, report)?;
+    let _ = reader.join();
+    // An encoder that dies takes the pipe with it, so it is looked at first.
+    if !status.success() { return Err(Failed::Encoder(said(&log))) }
+    if let Some(why) = broken { return Err(Failed::Other(format!("FFmpeg could not draw the film.\n{why}"))) }
+    let written = done.load(Ordering::Relaxed);
+    if written != plan.frames {
+        return Err(Failed::Other(format!("The file came out {written} frames long instead of {}.", plan.frames)));
+    }
+    Ok(())
+}
+
+/// Render into `part`. Returns what did the encoding. `dir` holds the title pictures and everything temporary.
+/// `hardware` is the graphics card encoder to try first for MP4.
+pub fn render(plan: &Plan, hardware: Option<Encoder>, dir: &Path, part: &Path, cancel: &AtomicBool, progress: &dyn Fn(f64, &str)) -> Result<String> {
+    let missing: Vec<&str> = plan.files.iter().filter(|f| !f.path.is_file()).map(|f| f.name.as_str()).collect();
+    if !missing.is_empty() {
+        return Err(format!("Cannot export, missing: {}. Put them back, or delete the clips that use them.", missing.join(", ")));
+    }
+    if plan.frames == 0 || plan.fps.num == 0 || plan.fps.den == 0 || plan.segments.iter().map(|s| s.frames).sum::<u64>() != plan.frames {
+        return Err("bad plan".into());
+    }
+    let mut known: HashMap<&Path, Facts> = HashMap::new();
+    let mut all = Vec::with_capacity(plan.files.len());
+    for f in &plan.files {
+        if !known.contains_key(f.path.as_path()) { known.insert(&f.path, facts(&f.path)?); }
+        all.push(known[f.path.as_path()].clone());
+    }
+    let sound = mix_sound(plan, &all, dir, cancel, progress)?;
+
+    let webm = plan.format == "webm";
+    let first = if webm { Encoder::Vp9 } else { hardware.unwrap_or(Encoder::X264) };
+    let fell_back = match encode(plan, &all, dir, &sound, part, &first, cancel, progress) {
+        Ok(()) => None,
+        Err(Failed::Encoder(why)) if first.hardware() => {
+            eprintln!("{} failed, starting again with libx264:\n{why}", first.name());
+            match encode(plan, &all, dir, &sound, part, &Encoder::X264, cancel, progress) {
+                Ok(()) => Some(first.name()),
+                Err(Failed::Encoder(why) | Failed::Other(why)) => return Err(why),
+            }
+        }
+        Err(Failed::Encoder(why)) => return Err(format!("FFmpeg could not write the file.\n{why}")),
+        Err(Failed::Other(why)) => return Err(why),
+    };
+    let audio = if webm { "Opus" } else { "AAC" };
+    Ok(match fell_back {
+        Some(failed) => format!("FFmpeg libx264 + AAC, on the processor because {failed} failed part way"),
+        None if first.hardware() => format!("FFmpeg {} + {audio}, on the graphics card", first.name()),
+        None => format!("FFmpeg {} + {audio}, on the processor", first.name()),
+    })
+}
+
+// ---- commands --------------------------------------------------------------------------------------------------------
+
+struct Job { dir: PathBuf, cancel: AtomicBool, running: AtomicBool }
+
+#[derive(Default)]
+pub struct Exports(Mutex<HashMap<u64, Arc<Job>>>, AtomicU64);
+
+impl Exports {
+    fn job(&self, id: u64) -> Result<Arc<Job>> {
+        self.0.lock().unwrap().get(&id).cloned().ok_or_else(|| CANCELLED.into())
+    }
+    fn forget(&self, id: u64) {
+        if let Some(job) = self.0.lock().unwrap().remove(&id) { let _ = fs::remove_dir_all(&job.dir); }
+    }
+}
+
+/// Where to save. Unlike save_dialog, nothing is created or emptied: a cancelled export leaves an old file alone.
+#[tauri::command(async)]
+pub fn export_dialog(app: AppHandle, allowed: State<Allowed>, name: String, format: String) -> Result<Option<PathBuf>> {
+    let extension = if format == "webm" { "webm" } else { "mp4" };
+    let dialog = app.dialog().file().set_file_name(name).add_filter(extension.to_uppercase(), &[extension]);
+    let Some(file) = dialog.blocking_save_file() else { return Ok(None) };
+    let path = file.into_path().map_err(text)?;
+    allowed.0.lock().unwrap().insert(path.clone());
+    Ok(Some(path))
+}
+
+#[tauri::command(async)]
+pub fn export_begin(exports: State<Exports>) -> Result<u64> {
+    let id = exports.1.fetch_add(1, Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(text)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("seender-export-{}-{stamp}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).map_err(text)?;
+    exports.0.lock().unwrap().insert(id, Arc::new(Job { dir, cancel: false.into(), running: false.into() }));
+    Ok(id)
+}
+
+/// A title drawn by the page, as PNG bytes. The job and the title's number are in the headers.
+#[tauri::command(async)]
+pub fn export_title(exports: State<Exports>, request: Request) -> Result<()> {
+    let InvokeBody::Raw(bytes) = request.body() else { return Err("no bytes".into()) };
+    let number = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or("bad header");
+    let job = exports.job(number("job")?)?;
+    fs::write(job.dir.join(format!("title{}.png", number("title")?)), bytes).map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct Exported { bytes: u64, encoder: String }
+
+#[derive(Serialize, Clone)]
+pub struct Step { fraction: f64, note: String }
+
+#[tauri::command(async)]
+pub fn export_run(app: AppHandle, allowed: State<Allowed>, exports: State<Exports>, job: u64, plan: Plan, output: PathBuf, progress: Channel<Step>) -> Result<Exported> {
+    let current = exports.job(job)?;
+    current.running.store(true, Ordering::SeqCst);
+    let result = (|| {
+        if !allowed.0.lock().unwrap().contains(&output) { return Err("this path was not chosen by you".to_string()) }
+        let scope = app.asset_protocol_scope();
+        if let Some(f) = plan.files.iter().find(|f| !scope.is_allowed(&f.path)) {
+            return Err(format!("SeEnder was not allowed to read {}", f.name));
+        }
+        let target = output.canonicalize().ok();
+        if target.is_some() && plan.files.iter().any(|f| f.path.canonicalize().ok() == target) {
+            return Err("That file is used in the film. Save the export under another name.".into());
+        }
+        let mut name = output.file_name().ok_or("the file has no name")?.to_os_string();
+        name.push(".part");
+        let part = output.with_file_name(name);
+        let report = |fraction: f64, note: &str| { let _ = progress.send(Step { fraction, note: note.into() }); };
+        let hardware = if plan.format == "webm" { None } else { hardware_encoder(&plan) };
+        let done = render(&plan, hardware, &current.dir, &part, &current.cancel, &report)
+            .and_then(|encoder| {
+                if current.cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()) }
+                fs::rename(&part, &output).map_err(|e| format!("{}: {e}", output.display()))?;
+                let bytes = fs::metadata(&output).map_err(text)?.len();
+                report(1.0, &encoder);
+                Ok(Exported { bytes, encoder })
+            });
+        if done.is_err() { let _ = fs::remove_file(&part); }
+        done
+    })();
+    exports.forget(job);
+    result
+}
+
+/// Stops FFmpeg; export_run then removes what it made. A job that never ran is removed here.
+#[tauri::command]
+pub fn export_cancel(exports: State<Exports>, job: u64) {
+    if let Ok(current) = exports.job(job) {
+        current.cancel.store(true, Ordering::SeqCst);
+        if !current.running.load(Ordering::SeqCst) { exports.forget(job) }
+    }
+}
+
+#[cfg(test)]
+mod tests;

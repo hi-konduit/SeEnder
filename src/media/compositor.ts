@@ -95,7 +95,7 @@ export class Compositor {
       const { group } = scene.layers[i].layer
       if (!group) {
         ctx.setTransform(...place)
-        this.drawLayer(ctx, scene, i)
+        drawLayer(ctx, scene, i)
         continue
       }
       // Cross dissolve: A*(1-t) + B*t, added on their own canvas and then laid over what is below.
@@ -107,7 +107,7 @@ export class Compositor {
       mix.globalCompositeOperation = 'lighter'
       while (scene.layers[i]?.layer.group === group) {
         mix.setTransform(...place)
-        this.drawLayer(mix, scene, i++)
+        drawLayer(mix, scene, i++)
       }
       i--
       ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -117,41 +117,42 @@ export class Compositor {
     ctx.restore()
   }
 
-  private drawLayer(ctx: Ctx, { project, layers }: Scene, index: number) {
-    const { layer: l, picture } = layers[index]
-    const { width: W, height: H } = project.settings
-    const t = l.transform
-    ctx.save()
-    ctx.globalAlpha = l.opacity * l.weight
-    if (picture === 'offline') {
-      ctx.fillStyle = '#a3131f'
-      ctx.fillRect(0, 0, W, H)
-      drawTitle(ctx, { text: 'Offline media', font: 'Helvetica Neue', size: Math.min(W, H) / 12, bold: true, color: '#ffffff', align: 'center' }, W, H)
-    } else {
-      ctx.translate(W / 2 + t.x * H, H / 2 + t.y * H)
-      ctx.rotate((t.rotation * Math.PI) / 180)
-      if (l.kind === 'title') {
-        ctx.scale(t.scale, t.scale)
-        ctx.translate(-W / 2, -H / 2)
-        if (l.clip.title) drawTitle(ctx, l.clip.title, W, H)
-      } else if (picture) {
-        const video = 'displayWidth' in picture
-        const sw = video ? picture.displayWidth : picture.width
-        const sh = video ? picture.displayHeight : picture.height
-        const fit = Math.min(W / sw, H / sh) * t.scale
-        const w = sw * fit, h = sh * fit
-        ctx.imageSmoothingQuality = 'high'
-        if (video) picture.draw(ctx, -w / 2, -h / 2, w, h)
-        else ctx.drawImage(picture, -w / 2, -h / 2, w, h)
-      }
-    }
-    ctx.restore()
-  }
-
   dispose() {
     for (const r of this.readers.values()) r.dispose()
     this.readers.clear()
   }
+}
+
+/** One layer, in the project's own pixels. The native export draws its title pictures with this too. */
+export function drawLayer(ctx: Ctx, { project, layers }: Scene, index: number) {
+  const { layer: l, picture } = layers[index]
+  const { width: W, height: H } = project.settings
+  const t = l.transform
+  ctx.save()
+  ctx.globalAlpha = l.opacity * l.weight
+  if (picture === 'offline') {
+    ctx.fillStyle = '#a3131f'
+    ctx.fillRect(0, 0, W, H)
+    drawTitle(ctx, { text: 'Offline media', font: 'Helvetica Neue', size: Math.min(W, H) / 12, bold: true, color: '#ffffff', align: 'center' }, W, H)
+  } else {
+    ctx.translate(W / 2 + t.x * H, H / 2 + t.y * H)
+    ctx.rotate((t.rotation * Math.PI) / 180)
+    if (l.kind === 'title') {
+      ctx.scale(t.scale, t.scale)
+      ctx.translate(-W / 2, -H / 2)
+      if (l.clip.title) drawTitle(ctx, l.clip.title, W, H)
+    } else if (picture) {
+      const video = 'displayWidth' in picture
+      const sw = video ? picture.displayWidth : picture.width
+      const sh = video ? picture.displayHeight : picture.height
+      const fit = Math.min(W / sw, H / sh) * t.scale
+      const w = sw * fit, h = sh * fit
+      ctx.imageSmoothingQuality = 'high'
+      if (video) picture.draw(ctx, -w / 2, -h / 2, w, h)
+      else ctx.drawImage(picture, -w / 2, -h / 2, w, h)
+    }
+  }
+  ctx.restore()
 }
 
 /** Words wrap inside 90% of the frame's width; the block is centred on the middle of the frame. */
