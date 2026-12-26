@@ -260,8 +260,11 @@ export function build(doc: Y.Doc): Project {
   }
   const here = alive.filter(r => !out.has(r.id))
 
+  // Media someone took out stays while a clip on the timeline uses it, also from inside a compound (as everyClip counts).
+  const shown = new Set<Id>([''])
+  for (const id of shown) for (const r of here) { const inner = compoundOf(r); if (inner && container.get(r.id) === id) shown.add(inner) }
   const assets: Project['assets'] = {}
-  for (const [id, a] of m.assets) if (!m.gone.has(`a:${id}`) || here.some(r => !container.get(r.id) && r.map.assetId === id)) assets[id] = a as Project['assets'][Id]
+  for (const [id, a] of m.assets) if (!m.gone.has(`a:${id}`) || here.some(r => r.map.assetId === id && shown.has(container.get(r.id)!))) assets[id] = a as Project['assets'][Id]
   const settings = {
     width: m.meta.get('width'), height: m.meta.get('height'), fps: m.meta.get('fps'), sampleRate: m.meta.get('sampleRate'),
   } as Project['settings']

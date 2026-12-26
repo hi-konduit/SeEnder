@@ -66,7 +66,6 @@ function edit(p: Project): Project {
     case 24: return craft.ungroupClip(p, id)
     case 25: {
       const gone = pick(Object.keys(p.assets))
-      // The app also lets media go that only a compound uses; that leaves those clips without a file, shared or not.
       if (!gone || craft.usedAssets(p).has(gone)) return p
       const { [gone]: _, ...assets } = p.assets
       return { ...p, assets }
@@ -222,4 +221,30 @@ describe('the shared document', () => {
     next = a.project
     expect(next.storyline[1].volumeDb).toBe(-6)
   })
+})
+
+it('keeps media that one person takes out while another uses it inside a compound', () => {
+  const a = new Y.Doc(), b = new Y.Doc()
+  const base = start()
+  write(a, null, base, false)
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+  const pa = build(a), pb = build(b)
+  // Ada takes the song out; Ben, at the same moment, puts it in a compound.
+  const { song: _, ...assets } = pa.assets
+  write(a, pa, { ...pa, assets })
+  const song = ops.clipFromAsset(pb, pb.assets.song, 0, 40)
+  const withSong = ops.connectClip(pb, song, 0)
+  const grouped = craft.groupClips(withSong, [withSong.storyline[0].id, song.id], 'Group').project
+  expect(grouped).not.toBe(withSong)
+  write(b, pb, grouped)
+  Y.applyUpdate(a, Y.encodeStateAsUpdate(b)); Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+  for (const doc of [a, b]) {
+    const p = build(doc)
+    expect(craft.usedAssets(p).has('song')).toBe(true)
+    expect(p.assets.song).toBeDefined()
+  }
+  // Off the timeline nothing uses it any more, and it is gone.
+  const p = build(a)
+  write(a, p, ops.deleteClips(p, [p.storyline.find(c => c.kind === 'compound')!.id], false))
+  expect(build(a).assets.song).toBeUndefined()
 })

@@ -1,5 +1,6 @@
 /** Everything the screen does to the project: each function is one user action, one undo step. */
-import { appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, placeAll, titleClip, updateClip } from '../core/ops'
+import { everyClip } from '../core/craft'
+import { appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, titleClip, updateClip } from '../core/ops'
 import { useEditor } from '../core/store'
 import type { Asset, Clip, Id, Project, ProjectSettings } from '../core/types'
 import { platform } from '../platform'
@@ -44,7 +45,7 @@ export function deleteMedia(assetId: Id) {
   const ed = useEditor.getState()
   const asset = ed.project.assets[assetId]
   if (!asset) return
-  const uses = placeAll(ed.project).filter(c => c.clip.assetId === assetId).length
+  const uses = everyClip(ed.project).filter(c => c.assetId === assetId).length
   if (uses) return notify(`“${asset.name}” was not deleted: ${uses === 1 ? '1 clip uses' : `${uses} clips use`} it on the timeline.`)
   // Its stored bytes stay: Undo must be able to bring it back. Deleting the project erases them.
   ed.edit(p => {
