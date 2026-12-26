@@ -1,0 +1,70 @@
+.timeline { display: flex; flex-direction: column; }
+.tl-header { flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.tl-header button { height: 22px; min-width: 26px; display: inline-grid; place-items: center; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 4px; padding: 0 6px; cursor: pointer; }
+.tl-header button.on { color: var(--accent); background: #1b2a42; border-color: #2f4d7d; }
+.tl-tools { display: flex; gap: 2px; }
+.tl-times { margin: 0 auto; font-variant-numeric: tabular-nums; color: var(--dim); }
+.tl-times b { color: var(--text); font-size: 16px; font-weight: 500; letter-spacing: 0.5px; }
+.tl-rate { min-width: 30px; color: var(--accent); }
+.tl-header input[type='range'] { width: 110px; accent-color: #9a9a9a; }
+
+.tl-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; touch-action: none; }
+.tl-ruler { flex: none; width: 100%; display: block; background: #1d1d1d; border-bottom: 1px solid var(--line); cursor: default; }
+.tl-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-color: #4a4a4a transparent; scrollbar-width: thin; }
+.tl-content { position: relative; overflow: hidden; }
+.tl-lane0 { position: absolute; left: 0; right: 0; background: #1f1f1f; }
+.tl-empty { position: absolute; left: 12px; display: grid; place-items: center; color: var(--dim); border: 1px dashed var(--edge); border-radius: 5px; }
+
+.tl-clip { position: absolute; left: 0; top: 0; border-radius: 5px; overflow: hidden; background: var(--clip-video); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.65), inset 0 1px 0 1px rgb(255 255 255 / 0.12); }
+.tl-clip::after { content: ''; position: absolute; inset: 0; border-radius: 5px; pointer-events: none; }
+.tl-clip.tl-audio { background: var(--clip-audio); }
+.tl-clip.tl-title { background: var(--clip-title); }
+.tl-clip.tl-gap { background: var(--clip-gap); color: var(--dim); }
+.tl-clip.off { opacity: 0.4; }
+.tl-clip.sel::after { box-shadow: inset 0 0 0 2px var(--select); }
+.tl-clip.dragged { filter: brightness(1.25); }
+.tl-clip.dragged::after { box-shadow: inset 0 0 0 2px var(--accent); }
+.tl-clip.sel.dragged::after { box-shadow: inset 0 0 0 2px var(--select); }
+.tl-clip.edge-start::after { box-shadow: inset 5px 0 0 var(--select), inset 0 0 0 1px var(--select); }
+.tl-clip.edge-end::after { box-shadow: inset -5px 0 0 var(--select), inset 0 0 0 1px var(--select); }
+.tl-clip.limit-start::after { box-shadow: inset 5px 0 0 var(--blunder), inset 0 0 0 1px var(--blunder); }
+.tl-clip.limit-end::after { box-shadow: inset -5px 0 0 var(--blunder), inset 0 0 0 1px var(--blunder); }
+.tl-name { height: 14px; padding: 0 6px; font-size: 10px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
+.tl-clip.narrow .tl-name { display: none; }
+.tl-film, .tl-wave { position: absolute; display: block; pointer-events: none; }
+.previewing:not(.trimming) .tl-clip { transition: transform 0.16s ease-out; }
+.previewing:not(.trimming) .tl-link { transition: transform 0.16s ease-out; }
+
+/* While clips slide, the thing under the pointer stays the same, so a drop from the browser is not lost. */
+.previewing .tl-content > * { pointer-events: none; }
+
+/* Edges are grips. */
+.tl-grip { position: absolute; top: 0; bottom: 0; width: min(7px, 33%); z-index: 1; cursor: ew-resize; }
+.tl-grip.start { left: 0; }
+.tl-grip.end { right: 0; }
+.tool-trim .tl-grip { width: min(14px, 33%); }
+.tool-blade .tl-grip { display: none; }
+.tool-blade .tl-clip { cursor: crosshair; }
+
+.tl-badge { position: absolute; top: 1px; right: 2px; z-index: 2; min-width: 14px; height: 14px; border-radius: 7px; padding: 0 2px; font-size: 9px; font-weight: 700; line-height: 14px; text-align: center; color: #10100f; }
+.tl-badge.brilliant { background: var(--brilliant); }
+.tl-badge.good { background: var(--good); }
+.tl-badge.slow { background: var(--slow); }
+.tl-badge.blunder { background: var(--blunder); }
+
+.tl-link { position: absolute; left: 0; top: 0; width: 2px; background: #7ea6d8; pointer-events: none; }
+.tl-link.sound { background: #63b98a; }
+.tl-dissolve { position: absolute; left: 0; top: 0; height: 36px; display: grid; place-items: center; color: #f2f2f2; background: rgb(150 150 150 / 0.55); border: 1px solid rgb(255 255 255 / 0.45); border-radius: 3px; pointer-events: none; }
+.tl-box { position: absolute; border: 1px solid #cfcfcf; background: rgb(255 255 255 / 0.08); pointer-events: none; }
+
+.tl-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.tl-skimmer, .tl-playhead, .tl-snap, .tl-cut { position: absolute; display: none; left: 0; top: 0; width: 1px; height: 100%; }
+.tl-skimmer { background: var(--skimmer); }
+.tl-playhead { background: var(--playhead); }
+.tl-playhead::before { content: ''; position: absolute; top: 0; left: -5px; width: 11px; height: 11px; background: var(--playhead); clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); }
+.tl-snap { background: var(--select); box-shadow: 0 0 3px var(--select); }
+.tl-cut { background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); }
+.tl-ghost { position: absolute; left: 0; top: 0; border-radius: 5px; border: 1px solid #cfe0ff; background: rgb(74 141 246 / 0.28); padding: 1px 6px; font-size: 10px; white-space: nowrap; overflow: hidden; pointer-events: none; }
+.tl-tip { position: absolute; display: none; left: 0; top: 0; padding: 2px 7px; border-radius: 4px; background: #000c; border: 1px solid var(--edge); font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; }
+.tl-tip.limit { border-color: var(--blunder); color: #ff8f80; }
+.tl-notice { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 5px 12px; border-radius: 5px; background: #000d; border: 1px solid var(--edge); }
