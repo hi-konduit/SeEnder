@@ -1,0 +1,147 @@
+/** Everything the screen does to the project: each function is one user action, one undo step. */
+import { addAsset, appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, titleClip, updateClip } from '../core/ops'
+import { useEditor } from '../core/store'
+import type { Clip, Id, Project, ProjectSettings } from '../core/types'
+import { platform } from '../platform'
+import { adoptProject, flushSave, LAST_PROJECT_KEY, messageOf, scheduleSave } from './autosave'
+import { markIn, markOut, markedSpan, skimFrame, type TitlePreset } from './logic'
+import { useUi } from './uiState'
+
+export type ClipPatch = Partial<Omit<Clip, 'id' | 'kind' | 'start' | 'duration'>>
+export type Placement = 'append' | 'insert' | 'connect'
+
+export const notify = (text: string) => useUi.setState({ notice: text })
+
+/** Import files picked in a dialog (no `files`) or dropped on the window. */
+export async function importFiles(files?: File[]): Promise<void> {
+  try {
+    const assets = files ? await platform.addFiles(files) : await platform.pickMedia()
+    if (assets.length === 0) return
+    useEditor.getState().edit(p => assets.reduce((q, a) => addAsset(q, a), p))
+  } catch (e) {
+    notify(`Import failed: ${messageOf(e)}`)
+  }
+}
+
+/** Put an asset on the timeline the Final Cut way, using its marked range if there is one. */
+export function placeAsset(mode: Placement, assetId: Id | null) {
+  if (!assetId) return notify('Select media in the browser first.')
+  const ed = useEditor.getState()
+  const p = ed.project
+  const asset = p.assets[assetId]
+  if (!asset) return notify('That media is no longer in the project.')
+  const span = markedSpan(asset, p.settings.fps, useUi.getState().marks[assetId])
+  const clip = clipFromAsset(p, asset, span.start, span.duration)
+  const at = ed.playhead
+  ed.edit(q => mode === 'append' ? appendClips(q, [clip]) : mode === 'insert' ? insertClips(q, [clip], at) : connectClip(q, clip, at))
+  if (findPlaced(useEditor.getState().project, clip.id)) ed.select([clip.id])
+}
+
+/** I or O: set the in or out point at the thumbnail the pointer is over. */
+export function markAtSkim(which: 'in' | 'out') {
+  const ui = useUi.getState()
+  if (!ui.skim) return notify('Move the pointer over a clip first, then press I or O.')
+  const p = useEditor.getState().project
+  const asset = p.assets[ui.skim.assetId]
+  if (!asset) return
+  if (asset.kind === 'image') return notify('A still has no in and out points.')
+  const frame = skimFrame(ui.skim.seconds, p.settings.fps, asset)
+  const current = ui.marks[asset.id]
+  useUi.setState({
+    selectedAsset: asset.id,
+    marks: { ...ui.marks, [asset.id]: which === 'in' ? markIn(current, frame) : markOut(current, frame) },
+  })
+}
+
+export function clearMarks(assetId: Id) {
+  const { [assetId]: _gone, ...rest } = useUi.getState().marks
+  useUi.setState({ marks: rest })
+}
+
+/** A title added connected at the playhead, selected so the Inspector shows its text. */
+export function addTitle(preset: TitlePreset) {
+  const ed = useEditor.getState()
+  const clip = titleClip(ed.project, preset.text, preset.style(ed.project.settings.height))
+  const at = ed.playhead
+  const y = preset.y
+  ed.edit(q => {
+    const next = connectClip(q, clip, at)
+    return y === undefined ? next : updateClip(next, clip.id, { transform: { ...clip.transform, y } })
+  })
+  if (findPlaced(useEditor.getState().project, clip.id)) ed.select([clip.id])
+}
+
+/** Change every selected clip. `merge` joins this change to the last one, for a drag in progress. */
+export function editSelected(change: (clip: Clip) => ClipPatch, merge = false) {
+  const ed = useEditor.getState()
+  ed.edit(p => ed.selection.reduce((q, id) => {
+    const clip = findPlaced(q, id)?.clip
+    return clip ? updateClip(q, id, change(clip)) : q
+  }, p), merge)
+}
+
+export function setSettings(patch: Partial<ProjectSettings>) {
+  const ed = useEditor.getState()
+  if (patch.fps && ed.project.storyline.length) return notify('The frame rate is locked while the timeline has clips.')
+  ed.edit(p => ({ ...p, settings: { ...p.settings, ...patch } }))
+}
+
+export function renameProject(name: string) {
+  const t = name.trim()
+  if (!t || t === useEditor.getState().project.name) return
+  useEditor.getState().edit(p => ({ ...p, name: t }))
+}
+
+export async function refreshProjects(): Promise<void> {
+  try {
+    useUi.setState({ projects: await platform.listProjects() })
+  } catch (e) {
+    notify(`Could not list projects: ${messageOf(e)}`)
+  }
+}
+
+/** Switch projects. The open one is saved first; if that fails, nothing switches. */
+export async function openProject(id: Id): Promise<void> {
+  if (!(await flushSave())) return notify(`Not opened: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim())
+  try {
+    const p = await platform.loadProject(id)
+    if (!p) return notify('That project is gone from this computer.')
+    adoptProject(p, true)
+  } catch (e) {
+    notify(`Could not open the project: ${messageOf(e)}`)
+  }
+}
+
+export async function newProject(name: string): Promise<void> {
+  if (!(await flushSave())) return notify(`Not created: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim())
+  adoptProject(createProject(name), false)
+}
+
+/** Open a project made by something else (an imported file). The open one is saved first. */
+export async function openImported(p: Project): Promise<boolean> {
+  if (!(await flushSave())) { notify(`Not opened: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim()); return false }
+  adoptProject(p, false)
+  return true
+}
+
+let booted = false
+/** At start: reopen the last project, or save a new one. Runs once, even when React mounts twice in development. */
+export async function startApp(): Promise<void> {
+  if (booted) return
+  booted = true
+  let opened = false
+  const last = localStorage.getItem(LAST_PROJECT_KEY)
+  if (last) {
+    try {
+      const p = await platform.loadProject(last)
+      if (p) { adoptProject(p, true); opened = true }
+    } catch (e) {
+      notify(`Could not reopen the last project: ${messageOf(e)}`)
+    }
+  }
+  if (!opened) {
+    useUi.setState({ saved: null })
+    scheduleSave()
+  }
+  await refreshProjects()
+}

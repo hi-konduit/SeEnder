@@ -1,0 +1,32 @@
+.inspector { display: flex; flex-direction: column; min-width: 0; }
+.panel-head { height: 24px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 10px; border-bottom: 1px solid var(--line); font-weight: 600; color: var(--dim); min-width: 0; }
+.panel-head > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inspector .drawer-close { display: none; }
+.inspector-note { padding: 6px 10px 0; font-size: 11px; }
+.tabs { margin: 8px 10px 0; align-self: flex-start; }
+.pane { padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 6px; overflow: auto; min-height: 0; flex: 1; }
+.row { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 24px; }
+.row-label { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-value { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.row-value .grow, .row-value select.field { flex: 1; min-width: 0; }
+.num-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.num { width: 64px; text-align: right; cursor: ew-resize; font-variant-numeric: tabular-nums; }
+.num:focus { cursor: text; }
+.num-prefix { color: var(--dim); }
+.num-unit { font-size: 11px; }
+.check { display: inline-flex; align-items: center; gap: 6px; }
+.color-field { display: flex; align-items: center; gap: 6px; }
+.color-field .field { width: 84px; }
+.pane-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.hint { margin: 6px 0 0; font-size: 11px; line-height: 1.4; }
+.info { margin: 0; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+.info-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; }
+.info-row dt { color: var(--dim); }
+.info-row dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Narrow screens: the inspector opens as a drawer from the toolbar. */
+@media (max-width: 999px) {
+  .inspector { display: none; }
+  .inspector.drawer-open { display: flex; position: fixed; top: 40px; bottom: 0; right: 0; width: min(340px, 92vw); z-index: 60; background: var(--panel); border-left: 1px solid var(--line); box-shadow: 0 0 24px rgb(0 0 0 / 0.5); }
+  .inspector.drawer-open .drawer-close { display: inline-grid; }
+}

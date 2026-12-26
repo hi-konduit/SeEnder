@@ -4,15 +4,17 @@
   --text: #dcdcdc; --dim: #8e8e8e; --accent: #4a8df6; --select: #ffd426;
   --clip-video: #35608f; --clip-audio: #2f7a55; --clip-title: #6d4f9c; --clip-gap: #2a2a2a;
   --playhead: #f5f5f5; --skimmer: #ff5b4d;
+  --field: #1b1b1b; --hover: #3a3a3a;
   --brilliant: #1baca6; --good: #81b64c; --ok: #8e8e8e; --slow: #f7c631; --blunder: #fa412d;
   font: 12px/1.35 -apple-system, 'SF Pro Text', Inter, 'Noto Sans', system-ui, sans-serif;
   color: var(--text); background: var(--bg); color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body { margin: 0; overflow: hidden; user-select: none; }
+/* Native controls follow the dark window. */
+input[type='color'] { -webkit-appearance: none; appearance: none; width: 24px; height: 20px; padding: 0; border: 1px solid var(--edge); border-radius: 3px; background: none; cursor: default; }
+input[type='color']::-webkit-color-swatch-wrapper { padding: 2px; }
+input[type='color']::-webkit-color-swatch { border: 0; border-radius: 2px; }
+input[type='checkbox'] { accent-color: var(--accent); margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
-.app { height: 100vh; display: grid; grid-template-rows: 40px minmax(180px, 1fr) minmax(220px, 42vh); gap: 1px; background: var(--line); }
-.toolbar { background: var(--panel); display: flex; align-items: center; gap: 8px; padding: 0 12px; }
-.top { display: grid; grid-template-columns: minmax(200px, 22vw) 34px minmax(320px, 1fr) minmax(220px, 20vw); gap: 1px; min-height: 0; }
-.top > * { background: var(--panel); min-width: 0; min-height: 0; overflow: hidden; }
 .timeline { background: var(--bg); min-height: 0; overflow: hidden; position: relative; }
