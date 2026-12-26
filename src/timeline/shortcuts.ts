@@ -1,0 +1,129 @@
+/** Final Cut's keys. Command on a Mac, Control everywhere else. */
+import { useEffect, type RefObject } from 'react'
+import * as ops from '../core/ops'
+import { useEditor } from '../core/store'
+import { fpsOf } from '../core/time'
+import type { Id } from '../core/types'
+import { bladeAt, copyClips, nextCut, paste, shuttle, type Copied } from './math'
+
+export interface Edge { id: Id; edge: 'start' | 'end' }
+
+export interface Commands {
+  dragging(): boolean
+  zoomBy(factor: number): void
+  fit(): void
+  edge: RefObject<Edge | null>
+  setEdge(edge: Edge | null): void
+  notice(text: string): void
+}
+
+export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+
+let clipboard: Copied[] = []
+
+const typing = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' ||
+    (t instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button'].includes(t.type)))
+
+/** Returns false for a key that is not ours, so the browser keeps it. */
+export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
+  const s = useEditor.getState()
+  const mod = isMac ? e.metaKey : e.ctrlKey
+  const other = isMac ? e.ctrlKey : e.metaKey
+  if (other) return false
+  // Option changes what a letter types on a Mac, so read the physical key then.
+  const key = e.altKey && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.length === 1 ? e.key.toLowerCase() : e.key
+  const step = (to: number) => { s.setRate(0); s.seek(to) }
+  const pasteAt = (connected: boolean) => {
+    const done = paste(s.project, clipboard, s.playhead, connected)
+    if (done.project === s.project) return
+    s.edit(() => done.project)
+    useEditor.getState().select(done.ids)
+    useEditor.getState().seek(done.end)
+  }
+
+  if (e.altKey) {
+    if (key === 'v' && !mod) { pasteAt(true); return true }
+    return false
+  }
+
+  if (mod) {
+    switch (key) {
+      case 'z': if (e.shiftKey) s.redo(); else s.undo(); return true
+      case '=': case '+': cmd.zoomBy(1.4); return true
+      case '-': case '_': cmd.zoomBy(1 / 1.4); return true
+      case 'a': s.select(e.shiftKey ? [] : ops.placeAll(s.project).map(c => c.clip.id)); cmd.setEdge(null); return true
+      case 'b': s.edit(p => bladeAt(p, s.playhead, s.selection)); return true
+      case 'c': case 'x': {
+        if (!s.selection.length) return false
+        clipboard = copyClips(s.project, s.selection)
+        if (key === 'x') s.edit(p => ops.deleteClips(p, s.selection))
+        return true
+      }
+      case 'v': pasteAt(false); return true
+      case 't': {
+        const chosen = s.project.storyline.filter(i => s.selection.includes(i.id))
+        if (!chosen.length) { cmd.notice('Select a storyline clip to add a cross dissolve after it'); return true }
+        const remove = chosen.every(i => i.transition)
+        const length = remove ? 0 : Math.round(fpsOf(s.project.settings.fps))
+        s.edit(p => chosen.reduce((q, i) => ops.setTransition(q, i.id, length), p))
+        if (useEditor.getState().project === s.project) cmd.notice('Not enough spare media for a cross dissolve')
+        return true
+      }
+      default: return false
+    }
+  }
+
+  switch (key) {
+    case ' ': if (!e.repeat) s.setRate(s.rate ? 0 : 1); return true
+    case 'j': case 'k': case 'l': if (!e.repeat) s.setRate(shuttle(s.rate, key)); return true
+    case 'ArrowLeft': step(s.playhead - (e.shiftKey ? 10 : 1)); return true
+    case 'ArrowRight': step(s.playhead + (e.shiftKey ? 10 : 1)); return true
+    case 'ArrowUp': step(nextCut(s.project, s.playhead, -1)); return true
+    case 'ArrowDown': step(nextCut(s.project, s.playhead, 1)); return true
+    case 'Home': step(0); return true
+    case 'End': step(ops.projectDuration(s.project)); return true
+    case 'a': s.setTool('select'); return true
+    case 't': s.setTool('trim'); return true
+    case 'b': s.setTool('blade'); return true
+    case 'n': s.toggleSnapping(); return true
+    case 'm': s.edit(p => ops.addMarker(p, s.playhead)); return true
+    case 'z': if (!e.shiftKey) return false; cmd.fit(); return true
+    case 'Backspace': case 'Delete':
+      if (s.selection.length) s.edit(p => (e.shiftKey ? ops.replaceWithGap : ops.deleteClips)(p, s.selection))
+      cmd.setEdge(null)
+      return true
+    case 'Escape': s.select([]); cmd.setEdge(null); return true
+    case ',': case '<': case '.': case '>': {
+      const by = (key === ',' || key === '<' ? -1 : 1) * (e.shiftKey ? 10 : 1)
+      const edge = cmd.edge.current
+      if (edge) { s.edit(p => ops.trimClip(p, edge.id, edge.edge, by)); return true }
+      // Storyline clips have no position of their own, so only connected ones can be nudged.
+      s.edit(p => ops.placeAll(p).filter(c => c.lane !== 0 && s.selection.includes(c.clip.id))
+        .sort((a, b) => (by > 0 ? b.at - a.at : a.at - b.at))
+        .reduce((q, c) => ops.moveToLane(q, c.clip.id, Math.max(0, c.at + by), c.lane), p))
+      return true
+    }
+    default: return false
+  }
+}
+
+export function useShortcuts(cmd: Commands) {
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || typing(e.target)) return
+      // A drag owns the keyboard: only snapping may change under it (Escape is taken by the drag itself).
+      if (cmd.dragging()) {
+        if (e.key.toLowerCase() === 'n') useEditor.getState().toggleSnapping()
+        e.preventDefault()
+        return
+      }
+      if (handleKey(e, cmd)) e.preventDefault()
+    }
+    // A focused button would otherwise be pressed again when Space comes up.
+    const up = (e: KeyboardEvent) => { if (e.key === ' ' && !typing(e.target)) e.preventDefault() }
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
+  }, [cmd])
+}

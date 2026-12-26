@@ -81,6 +81,12 @@ describe('connected clips', () => {
     expect(row(lifted).map(r => r[0])).toEqual(['a', 'c'])
     expect(ops.findPlaced(lifted, ids[1])).toMatchObject({ at: 20, lane: 1 })
   })
+  it('stay at their time when the last storyline clip is lifted', () => {
+    const { p, ids } = film()
+    const m = music(p)
+    const q = ops.moveToLane(ops.connectClip(p, m, 200), ids[2], 160, 1)
+    expect(ops.findPlaced(q, m.id)!.at).toBe(200)
+  })
   it('get a gap to hang on past the end', () => {
     const { p } = film()
     const q = ops.connectClip(p, music(p), 300)

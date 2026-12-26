@@ -1,1 +1,568 @@
-export function Timeline() { return <div className="timeline" /> }
+/**
+ * The magnetic timeline. A drag never writes to the store while it moves: it shows `preview`, an edit of the project as
+ * it was when the drag began, and writes that edit once on release. So a drag is one undo step and Escape just drops it.
+ */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import * as ops from '../core/ops'
+import { useEditor } from '../core/store'
+import { timecode } from '../core/time'
+import type { Id, Project } from '../core/types'
+import { useRetention } from '../retention'
+import { ClipView } from './ClipView'
+import { Header } from './Header'
+import {
+  DOWN_H, PAD, SNAP_PX, STORY_H, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
+  trimSnapPoints, xOf, type Layout,
+} from './math'
+import { drawRuler } from './ruler'
+import { useShortcuts, type Commands, type Edge } from './shortcuts'
+import './timeline.css'
+
+const RULER_H = 24
+const CHUNK = 400
+const ASSET_TYPE = 'application/x-seender-asset'
+
+interface Preview {
+  project: Project
+  /** Clips being dragged. */
+  ids: Id[]
+  layout: Layout
+  snap: number | null
+  trim?: { id: Id; edge: 'start' | 'end'; limit: boolean }
+}
+
+interface Pointer { clientX: number; clientY: number }
+
+export function Timeline() {
+  const project = useEditor(s => s.project)
+  const selection = useEditor(s => s.selection)
+  const tool = useEditor(s => s.tool)
+  const ppf = useEditor(s => s.pxPerFrame)
+  const report = useRetention()
+
+  const body = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const ruler = useRef<HTMLCanvasElement>(null)
+  const playheadEl = useRef<HTMLDivElement>(null)
+  const skimmerEl = useRef<HTMLDivElement>(null)
+  const snapEl = useRef<HTMLDivElement>(null)
+  const cutEl = useRef<HTMLDivElement>(null)
+  const tipEl = useRef<HTMLDivElement>(null)
+  const ghostEl = useRef<HTMLDivElement>(null)
+
+  const [view, setView] = useState({ width: 800, height: 260, from: 0 })
+  const [preview, setPreviewState] = useState<Preview | null>(null)
+  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const [edge, setEdgeState] = useState<Edge | null>(null)
+  const [notice, setNotice] = useState('')
+  const [ghost, setGhost] = useState<{ name: string; w: number; h: number } | null>(null)
+
+  const shown = preview?.project ?? project
+  const placed = useMemo(() => ops.placeAll(shown), [shown])
+  const duration = useMemo(() => placed.reduce((n, c) => Math.max(n, c.at + c.clip.duration), 0), [placed])
+  const restLayout = useMemo(() => layoutFor(project, view.height), [project, view.height])
+  const layout = preview?.layout ?? restLayout
+  const contentW = Math.ceil(xOf(duration, ppf) + view.width * 0.6)
+
+  // Event handlers live longer than a render, so they read the latest values here.
+  const now = useRef({ layout, project, view })
+  now.current = { layout, project, view }
+  const edgeRef = useRef<Edge | null>(null)
+  const drag = useRef<{ cancel(): void } | null>(null)
+  const hover = useRef<Pointer | null>(null)
+  const pendingScroll = useRef<number | null>(null)
+  const snapFrame = useRef<number | null>(null)
+  snapFrame.current = preview?.snap ?? null
+
+  const setEdge = useCallback((e: Edge | null) => { edgeRef.current = e; setEdgeState(e) }, [])
+
+  // ---------------------------------------------------------------- things that move without rendering
+
+  const place = useCallback((el: HTMLElement | null, frame: number | null) => {
+    const sc = scroller.current
+    if (!el || !sc) return
+    const x = frame === null ? -10 : xOf(frame, useEditor.getState().pxPerFrame) - sc.scrollLeft
+    el.style.display = frame === null || x < -1 || x > sc.clientWidth ? 'none' : 'block'
+    el.style.transform = `translateX(${x}px)`
+  }, [])
+
+  /** Frame and clip under the pointer, snapped when snapping is on. */
+  const probe = useCallback((e: Pointer) => {
+    const sc = scroller.current!
+    const rect = sc.getBoundingClientRect()
+    const x = e.clientX - rect.left + sc.scrollLeft
+    const y = e.clientY - rect.top + sc.scrollTop
+    const s = useEditor.getState()
+    const raw = Math.max(0, frameAt(x, s.pxPerFrame))
+    const point = s.snapping ? nearestSnap([...ops.snapPoints(s.project), s.playhead], raw, SNAP_PX / s.pxPerFrame) : null
+    return { x, y, raw, frame: point ?? Math.round(raw), inRuler: e.clientY < rect.top }
+  }, [])
+
+  const drawHover = useCallback(() => {
+    const e = hover.current
+    const sc = scroller.current
+    const cut = cutEl.current
+    if (!sc || !cut) return
+    if (!e) { place(skimmerEl.current, null); cut.style.display = 'none'; return }
+    const s = useEditor.getState()
+    const { frame, raw, x, y, inRuler } = probe(e)
+    const blading = s.tool === 'blade' && !drag.current
+    // The skimmer steps aside while something is being dragged.
+    place(skimmerEl.current, blading || drag.current ? null : Math.round(raw))
+    const l = now.current.layout
+    const under = blading && !inRuler && ops.placeAll(s.project).find(c => {
+      const top = laneTop(l, c.lane)
+      return x >= xOf(c.at, s.pxPerFrame) && x < xOf(c.at + c.clip.duration, s.pxPerFrame) && y >= top && y < top + laneHeight(c.lane)
+    })
+    if (!under) { cut.style.display = 'none'; return }
+    place(cut, frame)
+    cut.style.top = `${RULER_H + laneTop(l, under.lane) - sc.scrollTop}px`
+    cut.style.height = `${laneHeight(under.lane)}px`
+  }, [place, probe])
+
+  const sync = useCallback(() => {
+    const sc = scroller.current
+    if (!sc) return
+    const s = useEditor.getState()
+    place(playheadEl.current, s.playhead)
+    place(snapEl.current, snapFrame.current)
+    if (ruler.current) drawRuler(ruler.current, sc.clientWidth, RULER_H, sc.scrollLeft, s.pxPerFrame, s.project.settings.fps, s.project.markers)
+    drawHover()
+    const from = Math.floor(sc.scrollLeft / CHUNK) * CHUNK
+    setView(v => (v.from === from && v.width === sc.clientWidth && v.height === sc.clientHeight ? v : { from, width: sc.clientWidth, height: sc.clientHeight }))
+  }, [place, drawHover])
+
+  useLayoutEffect(() => {
+    if (pendingScroll.current !== null) { scroller.current!.scrollLeft = pendingScroll.current; pendingScroll.current = null }
+    sync()
+  }, [ppf, project, preview, view.width, view.height, tool, sync])
+
+  useEffect(() => {
+    const observer = new ResizeObserver(sync)
+    observer.observe(scroller.current!)
+    return () => observer.disconnect()
+  }, [sync])
+
+  useEffect(() => useEditor.subscribe((s, old) => {
+    if (s.playhead === old.playhead) return
+    const sc = scroller.current!
+    const x = xOf(s.playhead, s.pxPerFrame) - sc.scrollLeft
+    // Turn the page when the playhead leaves the window.
+    if (!drag.current && (x < 0 || x > sc.clientWidth - 16)) sc.scrollLeft += s.rate < 0 || (!s.rate && x < 0) ? x - sc.clientWidth * 0.85 : x - sc.clientWidth * 0.1
+    place(playheadEl.current, s.playhead)
+  }), [place])
+
+  useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 2500); return () => clearTimeout(t) }, [notice])
+
+  // ---------------------------------------------------------------- zoom
+
+  const zoomTo = useCallback((next: number, anchor?: number) => {
+    const sc = scroller.current!
+    const s = useEditor.getState()
+    const head = xOf(s.playhead, s.pxPerFrame) - sc.scrollLeft
+    const at = anchor ?? (head >= 0 && head <= sc.clientWidth ? head : sc.clientWidth / 2)
+    const frame = frameAt(sc.scrollLeft + at, s.pxPerFrame)
+    s.setZoom(next)
+    const set = useEditor.getState().pxPerFrame
+    if (set !== s.pxPerFrame) pendingScroll.current = Math.max(0, xOf(frame, set) - at)
+  }, [])
+
+  const fit = useCallback(() => {
+    const sc = scroller.current!
+    const s = useEditor.getState()
+    const total = ops.projectDuration(s.project)
+    if (!total) return
+    s.setZoom((sc.clientWidth - PAD - 40) / total)
+    pendingScroll.current = 0
+    sc.scrollLeft = 0
+  }, [])
+
+  const commands = useMemo<Commands>(() => ({
+    dragging: () => !!drag.current,
+    zoomBy: f => zoomTo(useEditor.getState().pxPerFrame * f),
+    fit, edge: edgeRef, setEdge, notice: setNotice,
+  }), [zoomTo, fit, setEdge])
+  useShortcuts(commands)
+
+  useEffect(() => {
+    const el = body.current!
+    const wheel = (e: WheelEvent) => {
+      const sc = scroller.current!
+      const unit = e.deltaMode === 1 ? 16 : 1
+      e.preventDefault()
+      if (e.ctrlKey || e.altKey || e.metaKey) {
+        const delta = (e.deltaY || e.deltaX) * unit
+        zoomTo(useEditor.getState().pxPerFrame * Math.exp(-Math.max(-60, Math.min(60, delta)) * 0.005), e.clientX - sc.getBoundingClientRect().left)
+      } else if (e.shiftKey) sc.scrollTop += (e.deltaY || e.deltaX) * unit
+      else {
+        sc.scrollLeft += (e.deltaX || e.deltaY) * unit
+        if (e.deltaX) sc.scrollTop += e.deltaY * unit
+      }
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [zoomTo])
+
+  // ---------------------------------------------------------------- pointer
+
+  /**
+   * Follow the pointer until it is released. `move` runs on every change, also while the view scrolls by itself at an edge.
+   * Escape runs `cancel`.
+   */
+  const track = useCallback((down: Pointer, move: (p: Pointer, dragged: boolean) => void, up: (dragged: boolean) => void, cancel: () => void) => {
+    let last: Pointer = down
+    let dragged = false
+    let raf = 0
+    const run = () => { move(last, dragged); drawHover() }
+    const autoScroll = () => {
+      const sc = scroller.current!
+      const r = sc.getBoundingClientRect()
+      const over = last.clientX < r.left + 24 ? last.clientX - r.left - 24 : last.clientX > r.right - 24 ? last.clientX - r.right + 24 : 0
+      const before = sc.scrollLeft
+      if (dragged && over) sc.scrollLeft += Math.max(-24, Math.min(24, over))
+      if (sc.scrollLeft !== before) run()
+      raf = requestAnimationFrame(autoScroll)
+    }
+    const onMove = (e: PointerEvent) => {
+      last = { clientX: e.clientX, clientY: e.clientY }
+      hover.current = last
+      dragged ||= Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) > 3
+      run()
+    }
+    const end = () => {
+      drag.current = null
+      cancelAnimationFrame(raf)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', abort)
+      window.removeEventListener('keydown', onKey, true)
+      setPreviewState(null); setBox(null); setGhost(null)
+      if (tipEl.current) tipEl.current.style.display = 'none'
+    }
+    const onUp = () => { end(); up(dragged) }
+    const abort = () => { end(); cancel() }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      abort()
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', abort)
+    window.addEventListener('keydown', onKey, true)
+    drag.current = { cancel: abort }
+    raf = requestAnimationFrame(autoScroll)
+  }, [drawHover])
+
+  useEffect(() => () => drag.current?.cancel(), [])
+
+  /** Keep a preview only when it differs, so moving within one frame renders nothing. */
+  const lastKey = useRef('')
+  const setPreview = useCallback((key: string, make: () => Preview) => {
+    if (key === lastKey.current) return
+    lastKey.current = key
+    setPreviewState(make())
+  }, [])
+
+  const startSeek = (e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const s = useEditor.getState()
+    s.setRate(0)
+    const seek = (p: Pointer) => useEditor.getState().seek(probe(p).frame)
+    // The playhead itself is one of probe's snap points; a scrub must not stick to where it already is.
+    const scrub = (p: Pointer) => {
+      const { raw } = probe(p)
+      const st = useEditor.getState()
+      const point = st.snapping ? nearestSnap(ops.snapPoints(st.project), raw, SNAP_PX / st.pxPerFrame) : null
+      st.seek(point ?? raw)
+    }
+    seek(e)
+    track(e, scrub, () => {}, () => useEditor.getState().seek(s.playhead))
+  }
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    const sc = scroller.current!
+    const rect = sc.getBoundingClientRect()
+    // Leave the scrollbars to the browser.
+    if (e.button !== 0 || e.clientX - rect.left >= sc.clientWidth || e.clientY - rect.top >= sc.clientHeight) return
+    e.preventDefault()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    const s = useEditor.getState()
+    const at = probe(e)
+    const target = e.target as HTMLElement
+    const id = target.closest<HTMLElement>('[data-id]')?.dataset.id
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey
+    const found = id ? ops.findPlaced(s.project, id) : undefined
+
+    if (s.tool === 'blade') {
+      if (id) s.edit(p => ops.blade(p, at.frame, id))
+      return
+    }
+    if (!found || !id) return startBox(e, at, additive)
+
+    const clipEl = target.closest<HTMLElement>('.tl-clip')!.getBoundingClientRect()
+    const grip = Math.min(s.tool === 'trim' ? 14 : 7, clipEl.width / 3)
+    const side = e.clientX - clipEl.left <= grip ? 'start' : clipEl.right - e.clientX <= grip ? 'end' : null
+    if (side && !additive) return startTrim(e, at, id, side)
+    startMove(e, at, id, additive)
+  }
+
+  const startBox = (e: React.PointerEvent, at: ReturnType<typeof probe>, additive: boolean) => {
+    const before = useEditor.getState().selection
+    setEdge(null)
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      const to = probe(p)
+      const x = Math.min(at.x, to.x), y = Math.min(at.y, to.y), w = Math.abs(to.x - at.x), h = Math.abs(to.y - at.y)
+      setBox({ x, y, w, h })
+      const s = useEditor.getState()
+      const l = now.current.layout
+      const hit = ops.placeAll(s.project).filter(c => {
+        const top = laneTop(l, c.lane)
+        return xOf(c.at, s.pxPerFrame) < x + w && xOf(c.at + c.clip.duration, s.pxPerFrame) > x && top < y + h && top + laneHeight(c.lane) > y
+      }).map(c => c.clip.id)
+      s.select(additive ? [...new Set([...before, ...hit])] : hit)
+    }, dragged => {
+      if (dragged) return
+      const s = useEditor.getState()
+      if (!additive) s.select([])
+      s.setRate(0)
+      s.seek(at.frame)
+    }, () => useEditor.getState().select(before))
+  }
+
+  const startMove = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id, additive: boolean) => {
+    const s = useEditor.getState()
+    const base = s.project
+    const g = ops.findPlaced(base, id)!
+    const was = s.selection
+    const toggle = (e.metaKey || e.ctrlKey) && was.includes(id)
+    const ids = was.includes(id) ? was : additive ? [...was, id] : [id]
+    if (!toggle) s.select(ids)
+    setEdge(null)
+    const offset = at.x - xOf(g.at, s.pxPerFrame)
+    const layout = now.current.layout
+    const moving = ids.includes(id) ? ids : [id]
+    const points = ops.snapPoints(ops.deleteClips(base, moving, true))
+    let result: ((p: Project) => Project) | null = null
+    let ghosted = false
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      const st = useEditor.getState()
+      const to = probe(p)
+      let lane = laneAt(layout, to.y)
+      let left = Math.max(0, frameAt(to.x - offset, st.pxPerFrame))
+      if (ops.isSound(base, g.clip) && g.lane !== 0 && lane >= 0) lane = -1
+      let line: number | null = null
+      if (lane !== 0 && st.snapping) {
+        const snapped = snapSpan([...points, st.playhead], left, g.clip.duration, SNAP_PX / st.pxPerFrame)
+        left = snapped.start
+        line = snapped.line
+      }
+      left = Math.max(0, Math.round(left))
+      const op = (q: Project) => moveDrag(q, moving, id, lane, left)
+      result = op
+      setPreview(`${lane}:${left}:${line}`, () => ({ project: op(base), ids: moving, layout, snap: line }))
+      if (!ghosted) { ghosted = true; setGhost({ name: g.clip.name, w: g.clip.duration * st.pxPerFrame, h: laneHeight(g.lane) }) }
+      requestAnimationFrame(() => {
+        const el = ghostEl.current
+        if (!el) return
+        // Over a lane the clip itself already follows the pointer.
+        el.style.visibility = lane === 0 ? 'visible' : 'hidden'
+        const r = body.current!.getBoundingClientRect()
+        el.style.transform = `translate(${p.clientX - r.left - offset}px, ${p.clientY - r.top - laneHeight(g.lane) / 2}px)`
+      })
+    }, dragged => {
+      const st = useEditor.getState()
+      if (dragged) { if (result) st.edit(result); return }
+      if (toggle) return st.select(was.filter(x => x !== id))
+      if (!additive) st.select([id])
+      st.setRate(0)
+      st.seek(at.frame)
+    }, () => useEditor.getState().select(was))
+  }
+
+  const startTrim = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id, side: 'start' | 'end') => {
+    const s = useEditor.getState()
+    const base = s.project
+    const g = ops.findPlaced(base, id)!
+    s.select([id])
+    setEdge({ id, edge: side })
+    const from = side === 'start' ? g.at : g.at + g.clip.duration
+    const points = trimSnapPoints(base, id, side)
+    const layout = now.current.layout
+    let delta = 0
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      const st = useEditor.getState()
+      const to = probe(p)
+      let want = Math.round((to.x - at.x) / st.pxPerFrame)
+      let line = st.snapping ? nearestSnap([...points, st.playhead], from + (to.x - at.x) / st.pxPerFrame, SNAP_PX / st.pxPerFrame) : null
+      if (line !== null) want = line - from
+      const t = trimDrag(base, id, side, want)
+      delta = t.delta
+      if (t.delta !== want) line = null
+      // In the storyline the start of a clip stays put and what follows ripples, so the line marks the edge as grabbed.
+      setPreview(`${want}:${t.delta}:${t.limit}:${line}`, () => ({ project: t.project, ids: [], layout, snap: line, trim: { id, edge: side, limit: t.limit } }))
+      const tip = tipEl.current!
+      const r = body.current!.getBoundingClientRect()
+      const length = g.clip.duration + t.change
+      tip.textContent = `${t.change > 0 ? '+' : t.change < 0 ? '−' : ''}${Math.abs(t.change)}  |  ${timecode(length, base.settings.fps)}`
+      tip.className = t.limit ? 'tl-tip limit' : 'tl-tip'
+      tip.style.display = 'block'
+      const x = Math.max(4, Math.min(r.width - tip.offsetWidth - 4, p.clientX - r.left - tip.offsetWidth / 2))
+      tip.style.transform = `translate(${x}px, ${Math.max(2, p.clientY - r.top - 34)}px)`
+    }, dragged => { if (dragged && delta) useEditor.getState().edit(q => ops.trimClip(q, id, side, delta)) }, () => {})
+  }
+
+  // ---------------------------------------------------------------- drop from the browser
+
+  const dragging = useRef<{ asset: string; clip: ReturnType<typeof ops.clipFromAsset> } | null>(null)
+  const dropOp = useRef<((p: Project) => Project) | null>(null)
+
+  const clearDrop = useCallback(() => {
+    lastKey.current = ''
+    dropOp.current = null
+    setPreviewState(null)
+  }, [])
+
+  useEffect(() => {
+    // The data of a drag can only be read where it starts and where it is dropped, so note the asset at the start.
+    let asset = ''
+    const start = (e: DragEvent) => { asset = e.dataTransfer?.getData(ASSET_TYPE) ?? ''; dragging.current = null }
+    const end = () => { asset = ''; dragging.current = null; clearDrop() }
+    const el = body.current!
+    const over = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes(ASSET_TYPE)) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+      const s = useEditor.getState()
+      const found = s.project.assets[asset]
+      if (!found) return
+      if (dragging.current?.asset !== asset) dragging.current = { asset, clip: ops.clipFromAsset(s.project, found) }
+      const { clip } = dragging.current
+      const at = probe(e)
+      const layout = now.current.layout
+      let lane = at.inRuler ? 1 : laneAt(layout, at.y)
+      const sound = ops.isSound(s.project, clip)
+      if (sound && lane >= 0) lane = -1
+      let left = Math.round(at.raw)
+      let line: number | null = null
+      if (lane !== 0 && s.snapping) {
+        const snapped = snapSpan([...ops.snapPoints(s.project), s.playhead], at.raw, clip.duration, SNAP_PX / s.pxPerFrame)
+        left = Math.max(0, Math.round(snapped.start))
+        line = snapped.line
+      }
+      const op = (p: Project) => (lane === 0 ? ops.insertClips(p, [clip], left, false) : ops.connectClip(p, clip, left, lane))
+      dropOp.current = op
+      setPreview(`drop:${lane}:${left}:${line}`, () => ({ project: op(s.project), ids: [clip.id], layout, snap: line }))
+    }
+    const leave = (e: DragEvent) => { if (!el.contains(e.relatedTarget as Node | null)) clearDrop() }
+    const drop = (e: DragEvent) => {
+      const id = e.dataTransfer?.getData(ASSET_TYPE)
+      if (!id) return
+      e.preventDefault()
+      // A drop without a preview (the drag began in another window) still has to land somewhere sensible.
+      if (asset !== id || !dropOp.current) { asset = id; over(e) }
+      const op = dropOp.current
+      const clip = dragging.current?.clip
+      end()
+      if (op && clip) { useEditor.getState().edit(op); useEditor.getState().select([clip.id]) }
+    }
+    window.addEventListener('dragstart', start)
+    window.addEventListener('dragend', end)
+    // Entering a clip that slid under the pointer must be accepted too, or releasing there drops nothing.
+    const enter = (e: DragEvent) => { if (e.dataTransfer?.types.includes(ASSET_TYPE)) e.preventDefault() }
+    el.addEventListener('dragenter', enter)
+    el.addEventListener('dragover', over)
+    el.addEventListener('dragleave', leave)
+    el.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragstart', start)
+      window.removeEventListener('dragend', end)
+      el.removeEventListener('dragenter', enter)
+      el.removeEventListener('dragover', over)
+      el.removeEventListener('dragleave', leave)
+      el.removeEventListener('drop', drop)
+    }
+  }, [probe, setPreview, clearDrop])
+
+  // ---------------------------------------------------------------- picture
+
+  const grades = useMemo(() => new Map(report.clips.map(c => [c.clipId, c])), [report.clips])
+  const chosen = new Set(selection)
+  const lo = view.from - CHUNK / 2
+  const hi = view.from + view.width + CHUNK * 1.5
+  const seen = placed.filter(c => xOf(c.at + c.clip.duration, ppf) >= lo && xOf(c.at, ppf) <= hi)
+    // A fixed order keeps the DOM still while clips slide past each other, so the slide can be animated.
+    .sort((a, b) => (a.clip.id < b.clip.id ? -1 : 1))
+
+  let cut = 0
+  const transitions = shown.storyline.flatMap(item => {
+    cut += item.duration
+    if (!item.transition) return []
+    const w = Math.max(16, item.transition.duration * ppf)
+    return [{ id: item.id, x: xOf(cut, ppf) - w / 2, w }]
+  })
+
+  return (
+    <section className={`timeline tool-${tool}${preview ? ' previewing' : ''}${preview?.trim ? ' trimming' : ''}`}>
+      <Header onZoom={zoomTo} onFit={fit} />
+      <div className="tl-body" ref={body}>
+        <canvas ref={ruler} className="tl-ruler" style={{ height: RULER_H }} data-testid="ruler"
+          onPointerDown={startSeek}
+          onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
+          onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }} />
+        <div className="tl-scroll" ref={scroller} onScroll={sync} onPointerDown={onPointerDown}
+          onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
+          onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }}>
+          <div className="tl-content" style={{ width: contentW, height: layout.height }}>
+            <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
+            {seen.map(c => c.lane !== 0 && (
+              <div key={`line-${c.clip.id}`} className={`tl-link${c.clip.use === 'audio' || c.lane < 0 ? ' sound' : ''}`} style={{
+                transform: `translate(${xOf(c.at, ppf) + 1}px, ${c.lane > 0 ? laneTop(layout, c.lane) + laneHeight(c.lane) : layout.storyTop + STORY_H}px)`,
+                height: Math.max(0, c.lane > 0 ? layout.storyTop - laneTop(layout, c.lane) - laneHeight(c.lane) : laneTop(layout, c.lane) - layout.storyTop - STORY_H),
+              }} />
+            ))}
+            {seen.map(c => {
+              const x = xOf(c.at, ppf)
+              const w = c.clip.duration * ppf
+              const from = Math.max(0, Math.floor(lo - x))
+              const g = grades.get(c.clip.id)
+              const trimmed = preview?.trim?.id === c.clip.id ? preview.trim : null
+              return (
+                <ClipView key={c.clip.id} clip={c.clip} asset={c.clip.assetId ? shown.assets[c.clip.assetId] : undefined}
+                  fps={shown.settings.fps} lane={c.lane} x={x} y={laneTop(layout, c.lane)} w={w} h={laneHeight(c.lane)} ppf={ppf}
+                  from={from} span={Math.max(0, Math.ceil(Math.min(w, hi - x)) - from)}
+                  selected={chosen.has(c.clip.id)} dragged={!!preview?.ids.includes(c.clip.id)}
+                  edge={edge?.id === c.clip.id ? edge.edge : null} limit={trimmed?.limit ? trimmed.edge : null}
+                  grade={g?.grade} reasons={g?.reasons.join('\n')} />
+              )
+            })}
+            {transitions.map(t => (
+              <div key={`x-${t.id}`} className="tl-dissolve" title="Cross Dissolve"
+                style={{ transform: `translate(${t.x}px, ${layout.storyTop + 20}px)`, width: t.w }}>
+                <svg viewBox="0 0 16 16" width="14" height="14"><path d="M1 2l7 6-7 6zM15 2L8 8l7 6z" fill="currentColor" /></svg>
+              </div>
+            ))}
+            {box && <div className="tl-box" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
+            {!shown.storyline.length && <div className="tl-empty" style={{ top: layout.storyTop, height: STORY_H, width: view.width - PAD * 2 }}>Drag media here</div>}
+          </div>
+        </div>
+        <div className="tl-overlay">
+          <div ref={skimmerEl} className="tl-skimmer" data-testid="skimmer" />
+          <div ref={playheadEl} className="tl-playhead" data-testid="playhead" />
+          <div ref={snapEl} className="tl-snap" data-testid="snapline" />
+          <div ref={cutEl} className="tl-cut" data-testid="cutline" />
+        </div>
+        {ghost && <div ref={ghostEl} className="tl-ghost" style={{ width: ghost.w, height: ghost.h, maxWidth: DOWN_H * 12 }}>{ghost.name}</div>}
+        <div ref={tipEl} className="tl-tip" />
+        {notice && <div className="tl-notice">{notice}</div>}
+      </div>
+    </section>
+  )
+}

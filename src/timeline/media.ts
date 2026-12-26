@@ -1,0 +1,36 @@
+/** Safe, cached access to waveforms and filmstrip pictures. Any failure just means "no data yet". */
+import type { Peaks } from '../core/contracts'
+import type { Asset } from '../core/types'
+import { getPeaks, getThumbnail } from '../media'
+
+const RETRY_MS = 2000
+const MAX_THUMBS = 600
+
+interface Entry<T> { value: T | null; pending: Promise<void> | null; failedAt: number }
+
+function cached<T>(map: Map<string, Entry<T>>, key: string, load: () => Promise<T | null>, ready: () => void): T | null {
+  let e = map.get(key)
+  if (!e) map.set(key, (e = { value: null, pending: null, failedAt: 0 }))
+  if (e.value) return e.value
+  const entry = e
+  if (!entry.pending && Date.now() - entry.failedAt >= RETRY_MS) {
+    entry.pending = (async () => {
+      try { entry.value = await load() } catch { entry.value = null }
+      if (!entry.value) entry.failedAt = Date.now()
+      entry.pending = null
+    })()
+  }
+  entry.pending?.then(() => { if (entry.value) ready() })
+  return null
+}
+
+const peaks = new Map<string, Entry<Peaks>>()
+const thumbs = new Map<string, Entry<ImageBitmap>>()
+
+export const peaksFor = (a: Asset, ready: () => void) => cached(peaks, a.id, () => getPeaks(a), ready)
+
+export function thumbnailFor(a: Asset, seconds: number, height: number, ready: () => void): ImageBitmap | null {
+  const key = `${a.id}:${seconds.toFixed(3)}:${height}`
+  if (!thumbs.has(key) && thumbs.size >= MAX_THUMBS) thumbs.delete(thumbs.keys().next().value!)
+  return cached(thumbs, key, () => getThumbnail(a, seconds, height), ready)
+}

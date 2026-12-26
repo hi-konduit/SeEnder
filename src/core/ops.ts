@@ -223,7 +223,8 @@ export function deleteClips(p: Project, ids: Id[], keepConnected = false): Proje
     at += item.duration
   }
   let q = withStory(p, items)
-  for (const l of loose) q = connectClip(q, l.clip, Math.min(l.at, Math.max(0, storyDuration(q) - 1)), l.clip.lane)
+  // They keep their time even past the new end: connectClip adds the gap to hang on.
+  for (const l of loose) q = connectClip(q, l.clip, l.at, l.clip.lane)
   return q
 }
 
