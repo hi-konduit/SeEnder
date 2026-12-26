@@ -4,6 +4,7 @@ import { useEditor } from '../core/store'
 import { timecode, toFrames } from '../core/time'
 import type { Asset, Rational } from '../core/types'
 import { getThumbnail } from '../media'
+import { useProxies, type LightCopy } from '../media/proxies'
 import { peaksFor } from '../timeline/media'
 import { addTitle, deleteMedia, importFiles, markAtSkim, placeAsset } from './actions'
 import { ASSET_DRAG_TYPE, filterAssets, isTypingTarget, skimFraction, TITLE_PRESETS, type KindFilter } from './logic'
@@ -146,6 +147,9 @@ function MediaPane() {
         <button className="btn" disabled={!sel} title="Connect at the playhead (Q)" onClick={() => placeAsset('connect', sel)}>
           Connect<kbd>Q</kbd>
         </button>
+        <button className="btn" disabled={!all.length} title="Take media no clip uses out of the project" onClick={() => useUi.setState({ dialog: 'unused' })}>
+          Remove unused media
+        </button>
       </div>
     </>
   )
@@ -212,6 +216,7 @@ function MediaTile({ asset, fps, selected, onMenu }: { asset: Asset; fps: Ration
   const canvas = useRef<HTMLCanvasElement>(null)
   const marks = useUi(s => s.marks[asset.id])
   const playing = useUi(s => (s.preview?.assetId === asset.id ? s.preview : null))
+  const copy = useProxies(s => s.items[asset.id])
   // Quantised so that a moving pointer asks for a new picture only every tenth of a second.
   const at = hover === null ? 0 : Math.round(hover * asset.seconds * 10) / 10
   const total = assetFrames(asset, fps)
@@ -229,7 +234,7 @@ function MediaTile({ asset, fps, selected, onMenu }: { asset: Asset; fps: Ration
     return () => { alive = false }
     // The asset id and the time are what the picture depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [asset, at, isAudio])
+  }, [asset, at, isAudio, copy?.state])
 
   useEffect(() => {
     const c = canvas.current
@@ -282,10 +287,24 @@ function MediaTile({ asset, fps, selected, onMenu }: { asset: Asset; fps: Ration
           <span className="range" style={{ left: `${inFrac * 100}%`, right: `${(1 - outFrac) * 100}%` }} />
         )}
         <span className="kind-badge"><Icon name={KindIcon} label={asset.kind} /></span>
+        {copy && <CopyBadge copy={copy} />}
       </div>
       <div className="tile-name" title={asset.name}>{asset.name}</div>
       <div className="tile-time dim">{label}</div>
     </div>
+  )
+}
+
+/** What there is, or is coming, of a light copy. Nothing for a video that needs none. */
+function CopyBadge({ copy }: { copy: LightCopy }) {
+  const percent = Math.round(copy.progress * 100)
+  const text = copy.state === 'ready' ? 'Light copy' : copy.state === 'making' ? `Light copy ${percent}%`
+    : copy.state === 'failed' ? 'No light copy' : null
+  if (!text) return null
+  return (
+    <span className={`copy-badge ${copy.state}`} title={copy.error ?? text}>
+      {text}{copy.state === 'making' && <i style={{ width: `${percent}%` }} />}
+    </span>
   )
 }
 

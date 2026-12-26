@@ -53,6 +53,8 @@ export class Player {
   private shown: { project: Project; frame: number } | null = null
   private rendering = false
   private warming = false
+  /** The viewer makes a new player when the files have to be opened again: a frame still being made must not keep a decoder. */
+  private disposed = false
   private tickId = 0
   private off: () => void
   private stats = { drawn: 0, first: 0, last: -1 }
@@ -206,6 +208,7 @@ export class Player {
       this.shown = { project, frame }
     } finally {
       this.rendering = false
+      if (this.disposed) this.compositor.dispose()
     }
     if (this.run && this.run.rate > 0) void this.warm(project, frame)
   }
@@ -217,6 +220,7 @@ export class Player {
       await this.compositor.warm(project, frame, Math.round(fpsOf(project.settings.fps)))
     } finally {
       this.warming = false
+      if (this.disposed) this.compositor.dispose()
     }
   }
 
@@ -238,6 +242,7 @@ export class Player {
   }
 
   dispose() {
+    this.disposed = true
     cancelAnimationFrame(this.tickId)
     this.off()
     this.stop()

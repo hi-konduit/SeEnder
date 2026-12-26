@@ -10,8 +10,10 @@ import type { Project } from '../core/types'
 import { platform } from '../platform'
 import { soundReaders } from './audioReader'
 import { Compositor } from './compositor'
+import { hold } from './gate'
 import { createFile, directory, removeFile } from './opfs'
 import { mix, soundsOf } from './sound'
+import type { Taken } from './source'
 
 const EXPORTS = 'exports'
 const NAMES: Record<string, string> = { avc: 'H.264', vp9: 'VP9', vp8: 'VP8', aac: 'AAC', opus: 'Opus' }
@@ -39,6 +41,16 @@ async function dropOldExports() {
 }
 
 export async function exportMovie(p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult> {
+  // Light copies are not made while this runs.
+  hold('export', true)
+  try {
+    return await render(p, o, progress, signal)
+  } finally {
+    hold('export', false)
+  }
+}
+
+async function render(p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult> {
   if (platform.exportNative) return platform.exportNative(p, o, progress, signal)
   signal.throwIfAborted()
   const frames = projectDuration(p)
@@ -69,8 +81,10 @@ export async function exportMovie(p: Project, o: ExportOptions, progress: Progre
   const canvas = new OffscreenCanvas(width, height)
   const ctx = canvas.getContext('2d', { alpha: false })!
   const compositor = new Compositor()
-  const sounds = soundsOf(p)
-  const readers = soundReaders(p)
+  // An export reads the originals, whatever the viewer is showing, unless it was asked for the light copy.
+  const film: Project = { ...p, assets: Object.fromEntries(Object.values(p.assets).map((a: Taken) => [a.id, { ...a, take: a.take ?? 'original' }])) }
+  const sounds = soundsOf(film)
+  const readers = soundReaders(film)
   try {
     const pictureOut = new CanvasSource(canvas, { codec: chosen.video, bitrate: o.videoBitrate, keyFrameInterval: 2 })
     const soundOut = new AudioSampleSource({ codec: chosen.audio, bitrate: o.audioBitrate })
@@ -98,7 +112,7 @@ export async function exportMovie(p: Project, o: ExportOptions, progress: Progre
       signal.throwIfAborted()
       // Sound stays about a second ahead of the picture, so the file is interleaved.
       await soundUpTo(Math.round((frame * rate) / fps) + rate)
-      compositor.draw(ctx, await compositor.prepare(p, frame))
+      compositor.draw(ctx, await compositor.prepare(film, frame))
       await pictureOut.add(frame / fps, 1 / fps)
       progress(((frame + 1) / frames) * 0.98, `Frame ${frame + 1} of ${frames}`)
     }

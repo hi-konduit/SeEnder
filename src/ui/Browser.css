@@ -18,6 +18,9 @@
 .skim-line { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: var(--skimmer); pointer-events: none; }
 .range { position: absolute; bottom: 0; height: 3px; background: var(--accent); pointer-events: none; }
 .kind-badge { position: absolute; left: 4px; top: 4px; padding: 2px; background: rgb(0 0 0 / 0.55); border-radius: 3px; display: grid; place-items: center; pointer-events: none; }
+.copy-badge { position: absolute; right: 3px; top: 3px; padding: 0 4px; font-size: 10px; line-height: 15px; background: rgb(0 0 0 / 0.65); border-radius: 3px; color: #fff; white-space: nowrap; }
+.copy-badge.failed { color: var(--blunder); }
+.copy-badge i { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); }
 .tile-name { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile-time { font-size: 11px; font-variant-numeric: tabular-nums; }
 .browser-actions { flex: none; display: flex; gap: 4px; padding: 6px; border-top: 1px solid var(--line); flex-wrap: wrap; }

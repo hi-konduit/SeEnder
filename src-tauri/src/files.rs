@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -99,13 +100,13 @@ fn decode(s: &str) -> Result<String> {
     String::from_utf8(out).map_err(text)
 }
 
-fn folder(app: &AppHandle, name: &str) -> Result<PathBuf> {
+pub fn folder(app: &AppHandle, name: &str) -> Result<PathBuf> {
     let dir = app.path().app_data_dir().map_err(text)?.join(name);
     fs::create_dir_all(&dir).map_err(text)?;
     Ok(dir)
 }
 
-fn plain(id: &str) -> Result<&str> {
+pub fn plain(id: &str) -> Result<&str> {
     if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { Ok(id) } else { Err("bad id".into()) }
 }
 
@@ -118,17 +119,61 @@ pub fn store_project(app: AppHandle, id: String, json: String) -> Result<()> {
     fs::rename(part, path).map_err(text)
 }
 
-/// Remove a project, and the copies of dropped files named in `media`. Files the user picked are never touched.
+/// Remove a project, and the copies of dropped files (and light copies) named in `media`. Files the user picked are never touched.
 #[tauri::command(async)]
 pub fn delete_project(app: AppHandle, id: String, media: Vec<String>) -> Result<()> {
     let path = folder(&app, "projects")?.join(format!("{}.json", plain(&id)?));
     if path.is_file() { fs::remove_file(path).map_err(text)? }
-    let copies = folder(&app, "media")?;
-    for asset in media.iter().filter_map(|m| plain(m).ok()) {
-        let dir = copies.join(asset);
-        if dir.is_dir() { fs::remove_dir_all(dir).map_err(text)? }
-    }
+    remove_copies(&folder(&app, "media")?, &folder(&app, "proxies")?, &media)?;
     Ok(())
+}
+
+/// Delete the copies SeEnder made for these assets. Returns the bytes that came free. Nothing outside the two folders.
+fn remove_copies(media: &Path, proxies: &Path, ids: &[String]) -> Result<u64> {
+    let mut freed = 0;
+    for asset in ids.iter().filter_map(|m| plain(m).ok()) {
+        let dir = media.join(asset);
+        if dir.is_dir() {
+            freed += size_of(&dir);
+            fs::remove_dir_all(dir).map_err(text)?
+        }
+        for file in [proxies.join(format!("{asset}.mp4")), proxies.join(format!("{asset}.part"))] {
+            if let Ok(meta) = fs::metadata(&file) {
+                fs::remove_file(file).map_err(text)?;
+                freed += meta.len();
+            }
+        }
+    }
+    Ok(freed)
+}
+
+fn size_of(dir: &Path) -> u64 {
+    fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()
+}
+
+/// Which assets have a copy here that no project needs: everything not in `keep`, once it has not been touched for
+/// `age`, plus the ones in `now` whatever their age.
+fn leftovers(media: &Path, proxies: &Path, keep: &HashSet<String>, now: &HashSet<String>, age: Duration) -> Vec<String> {
+    let old = |m: fs::Metadata| m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e >= age);
+    let mut all: Vec<String> = Vec::new();
+    for (dir, is_file) in [(media, false), (proxies, true)] {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let id = if is_file { path.file_stem() } else { path.file_name() };
+            let Some(id) = id.and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            if !keep.contains(&id) && !all.contains(&id) && (now.contains(&id) || entry.metadata().is_ok_and(old)) { all.push(id) }
+        }
+    }
+    all
+}
+
+/// Delete the copies no project uses. `keep`: every asset any project names. `removed`: taken out just now.
+#[tauri::command(async)]
+pub fn sweep_copies(app: AppHandle, keep: Vec<String>, removed: Vec<String>) -> Result<u64> {
+    let (media, proxies) = (folder(&app, "media")?, folder(&app, "proxies")?);
+    // A file another window is importing right now is not in any saved project yet.
+    let all = leftovers(&media, &proxies, &keep.into_iter().collect(), &removed.into_iter().collect(), Duration::from_secs(60));
+    remove_copies(&media, &proxies, &all)
 }
 
 #[derive(Serialize)]
@@ -156,4 +201,32 @@ pub fn list_projects(app: AppHandle) -> Result<Vec<Saved>> {
 pub fn load_project(app: AppHandle, id: String) -> Result<Option<String>> {
     let path = folder(&app, "projects")?.join(format!("{}.json", plain(&id)?));
     if path.is_file() { fs::read_to_string(path).map(Some).map_err(text) } else { Ok(None) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_copies_nobody_uses_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("seender-sweep-{}", std::process::id()));
+        let (media, proxies, picked) = (dir.join("media"), dir.join("proxies"), dir.join("picked.mp4"));
+        for id in ["used", "gone", "fresh"] {
+            fs::create_dir_all(media.join(id)).unwrap();
+            fs::write(media.join(id).join("a.mp4"), [0; 100]).unwrap();
+        }
+        fs::create_dir_all(&proxies).unwrap();
+        fs::write(proxies.join("used.mp4"), [0; 10]).unwrap();
+        fs::write(proxies.join("gone.mp4"), [0; 10]).unwrap();
+        fs::write(&picked, [0; 5]).unwrap();
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        // Nothing is old enough, so only what was removed just now goes.
+        assert_eq!(leftovers(&media, &proxies, &set(&["used"]), &set(&["gone"]), Duration::from_secs(60)), ["gone"]);
+        let mut all = leftovers(&media, &proxies, &set(&["used"]), &set(&[]), Duration::ZERO);
+        all.sort();
+        assert_eq!(all, ["fresh", "gone"]);
+        assert_eq!(remove_copies(&media, &proxies, &["gone".into(), "../x".into()]).unwrap(), 110);
+        assert!(media.join("used").exists() && proxies.join("used.mp4").exists() && picked.exists() && !media.join("gone").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

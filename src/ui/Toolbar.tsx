@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { statusText } from '../backup/logic'
+import { useBackup } from '../backup/state'
 import { Collab } from '../collab/Collab'
 import { useEditor } from '../core/store'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
@@ -36,6 +38,7 @@ export function Toolbar() {
         {saved ? 'Saved' : saveError ? `Not saved: ${saveError}` : 'Saving…'}
       </span>
       <div className="tb-group tb-right">
+        <BackupButton />
         <button className="btn" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">
           <Icon name="import" /><span>Import XML</span>
         </button>
@@ -51,6 +54,16 @@ export function Toolbar() {
         </button>
       </div>
     </header>
+  )
+}
+
+/** Opens backup and light copies. A warning sign when the backup needs the user. */
+function BackupButton() {
+  const trouble = useBackup(s => (s.settings?.enabled && (s.status.kind === 'failed' || s.status.kind === 'conflict') ? statusText(s.status, s.settings) : ''))
+  return (
+    <button className="btn" aria-label="Backup" title={trouble || 'Backup and light copies'} onClick={() => useUi.setState({ dialog: 'backup' })}>
+      <Icon name={trouble ? 'warning' : 'backup'} /><span className="lbl">Backup</span>
+    </button>
   )
 }
 

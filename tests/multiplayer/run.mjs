@@ -287,6 +287,29 @@ try {
   await sleep(400)
   await shoot('3-three', a, b, c)
 
+  // ---------------------------------------------------------------- a video above 720p travels as its light copy
+  const big = path.join(temp, 'big.mp4')
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30:duration=3', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', big])
+  await importFiles(a, [big])
+  await until('a big video reaches B', async () => await tilePicture(b, big) > 3, 120_000)
+  /** The size of the files this person has of it: the original, and the light copy. */
+  const held = p => p.page.evaluate(async name => {
+    const asset = Object.values(window.editor.getState().project.assets).find(a => a.name === name)
+    const root = await navigator.storage.getDirectory(), sizes = {}
+    for (const folder of ['media', 'proxies']) {
+      const dir = await root.getDirectoryHandle(folder).catch(() => null)
+      if (dir) for await (const [file, handle] of dir.entries()) if (file.includes(asset.id) && handle.kind === 'file') sizes[folder] = (await handle.getFile()).size
+    }
+    return sizes
+  }, path.basename(big))
+  const [atA, atB] = [await held(a), await held(b)]
+  check('B has the light copy A made, and it is not kept as the original', atA.proxies > 0 && atB.proxies === atA.proxies && !atB.media, JSON.stringify({ atA, atB }))
+  await append(b, big)
+  await inStep('and B edits with it', [a, b, c])
+  await b.page.keyboard.press('End')
+  await sleep(800)
+  await shoot('4-light-copy', a, b)
+
   // ---------------------------------------------------------------- leaving
   await c.page.getByRole('button', { name: 'Share: work together' }).click()
   await c.page.getByRole('button', { name: 'Leave and keep a copy' }).click()

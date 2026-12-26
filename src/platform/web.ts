@@ -6,6 +6,8 @@ import { database } from '../media/idb'
 import { createFile, readFile, removeFile } from '../media/opfs'
 import { probe } from '../media/probe'
 import { unusedMedia } from './unused-media'
+import { makeLight, lightName, PROXIES, storeLight } from './web-light'
+import { needsLight } from './needs-light'
 
 const MEDIA = 'media'
 const ACCEPT = 'video/*,audio/*,image/*,.mkv,.mov,.mp4,.m4v,.webm,.wav,.mp3,.m4a,.aac,.ogg,.flac'
@@ -75,9 +77,14 @@ function download(name: string, data: Blob) {
 
 export const web: Platform = {
   kind: 'web',
-  openProxy: async () => null,
-  storeProxy: async () => {},
-  makeProxy: async () => false,
+  openProxy: asset => readFile(PROXIES, lightName(asset.id)),
+  storeProxy: (asset, data) => storeLight(asset.id, async write => write(0, data)),
+  async makeProxy(asset, progress, signal) {
+    const file = await open(asset)
+    if (!file || !(await needsLight(asset, file))) return false
+    await makeLight(asset, file, progress, signal)
+    return true
+  },
   pickMedia: async () => addFiles(await chooseFiles()),
   addFiles,
   open,
@@ -120,6 +127,7 @@ export const web: Platform = {
     await projects.remove(id)
     for (const asset of unusedMedia(gone, all.filter(s => s.id !== id).map(s => s.project))) {
       await removeFile(MEDIA, asset)
+      await removeFile(PROXIES, lightName(asset))
       const url = urls.get(asset)
       if (url) { URL.revokeObjectURL(url); urls.delete(asset) }
     }

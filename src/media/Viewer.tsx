@@ -8,6 +8,7 @@ import { IMPORT_ERROR } from '../platform/web'
 import { titleBox } from './compositor'
 import { layersAt } from './layers'
 import { Player } from './player'
+import { setLight, startProxies, useProxies } from './proxies'
 import './viewer.css'
 
 const ICONS = {
@@ -138,11 +139,16 @@ export function Viewer() {
   const fps = useEditor(s => s.project.settings.fps)
   const length = useEditor(s => projectDuration(s.project))
   const [problem, setProblem] = useState('')
+  const light = useProxies(s => s.light)
+  // A new player opens the files again: after the light copy switch, and when a copy is made.
+  const version = useProxies(s => s.version)
+
+  useEffect(startProxies, [])
 
   useEffect(() => {
     const p = player.current = new Player(canvas.current!)
     return () => { player.current = null; p.dispose() }
-  }, [])
+  }, [version])
 
   useEffect(() => {
     const show = (e: Event) => setProblem((e as CustomEvent<string>).detail)
@@ -186,6 +192,11 @@ export function Viewer() {
           <output className="viewer-timecode" data-testid="timecode">{timecode(playhead, fps)}</output>
         </div>
         <Meter player={player} />
+        <button type="button" className="viewer-light" aria-pressed={light} aria-label="Light copies" onMouseDown={e => e.preventDefault()}
+          title={light ? 'Showing light copies. Click for original quality.' : 'Showing original quality. Click for light copies.'}
+          onClick={() => setLight(!light)}>
+          {light ? 'Light' : 'Original'}
+        </button>
         <Button icon="full" label="Full screen" onClick={fullScreen} />
       </div>
     </div>

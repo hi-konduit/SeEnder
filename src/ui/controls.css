@@ -27,6 +27,6 @@ select.field { appearance: none; -webkit-appearance: none; padding: 0 20px 0 6px
 }
 .grow { flex: 1; min-width: 0; }
 
-.export-black { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--slow); border-radius: 5px; }
-.export-black span { flex: 1; }
+.export-black { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--slow); border-radius: 5px; }
+.export-black span { flex: 1 1 200px; }
 .export-black .btn { flex: none; }

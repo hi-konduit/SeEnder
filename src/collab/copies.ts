@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type * as Y from 'yjs'
 import type { Asset, Id } from '../core/types'
 import { createFile } from '../media/opfs'
+import { ready, reopen, settled } from '../media/proxies'
 import { platform } from '../platform'
 import { sharedMedia } from './doc'
 import { useCollab, type Invite, type Transfer } from './state'
@@ -54,7 +55,7 @@ async function upload(invite: Invite, id: Id, data: Blob, signal: AbortSignal) {
 /** What to send for a file this computer has: the light copy, the file itself, or nothing when that is too much. */
 async function copyFor(asset: Asset, original: Blob, signal: AbortSignal): Promise<{ data: Blob; light: boolean } | null> {
   if (asset.kind === 'video') {
-    await platform.makeProxy(asset, () => {}, signal).catch(() => false)
+    await settled(asset.id, signal)
     const proxy = await platform.openProxy(asset)
     if (proxy) return { data: proxy, light: true }
     if (original.size > ORIGINAL_LIMIT) return null
@@ -116,10 +117,11 @@ export function copies(host: CopyHost, problem: (text: string) => void) {
     if (data.size !== there.size) throw new Error('the copy arrived cut off')
     let path: string | undefined
     if (there.light) await platform.storeProxy(asset, data)
-    // Until the picture and sound can read a light copy by itself, it also stands in for the file.
-    if (!there.light || !(await platform.open(asset).catch(() => null))) path = await keep(asset, data)
+    else path = await keep(asset, data)
     if (path) host.paths[id] = path
     here.add(id)
+    // The viewer, thumbnails and sound look for the file again.
+    if (there.light) ready(id); else reopen(id)
     host.arrived({ ...asset, ...(path && { path }) }, there.light)
     mark(id, null)
   }

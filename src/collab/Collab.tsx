@@ -150,18 +150,15 @@ function ShareDialog({ joining }: { joining: string }) {
   )
 }
 
-/** For the export window: what will look worse, or be missing, because only copies are here. */
+/** For the export window: what will be missing because it is not on this computer. */
 export function LightCopyNote() {
   const project = useEditor(s => s.project)
-  const light = useCollab(s => s.light)
   const transfers = useCollab(s => s.transfers)
   const used = [...new Set(everyClip(project).map(c => c.assetId))].flatMap(id => (id && project.assets[id] ? [project.assets[id]] : []))
   const names = (list: typeof used) => list.map(a => a.name).join(', ')
-  const soft = used.filter(a => light.includes(a.id))
   const missing = used.filter(a => transfers[a.id] === 'waiting' || transfers[a.id] === 'tooBig')
   return (
     <>
-      {soft.length > 0 && <p className="co-warn" role="note">This computer only has light copies of {names(soft)}. The export will look softer than the original. For full quality, export on the computer that added the files.</p>}
       {missing.length > 0 && <p className="co-warn" role="note">Not on this computer yet: {names(missing)}. They will be missing from the export.</p>}
     </>
   )

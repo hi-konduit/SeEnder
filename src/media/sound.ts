@@ -160,11 +160,11 @@ export type Stereo = [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>]
 /** Fill `into` with the file's sound from `seconds` on, at `rate` samples a second. */
 export interface SoundReader { read(seconds: number, rate: number, into: Stereo): Promise<void>; dispose(): void }
 
-/** Leaves sound alone up to -3 dB and bends what is louder, so a mix that is too loud never clips. */
+/** Leaves sound alone up to -3 dB and bends what is louder, so a mix that is too loud never clips. It stops at -1.8 dB: AAC adds up to 2 dB to a flattened peak. */
 export function limit(x: number): number {
   const a = Math.abs(x)
   if (a <= 0.7) return x
-  return Math.sign(x) * (0.7 + 0.19 * Math.tanh((a - 0.7) / 0.19))
+  return Math.sign(x) * (0.7 + 0.11 * Math.tanh((a - 0.7) / 0.11))
 }
 
 /** What one sound remembers from block to block: its place in a stretched file, and what its filters still ring with. */

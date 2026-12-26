@@ -5,6 +5,7 @@ import { useEditor } from '../core/store'
 import type { ExportResult } from '../core/contracts'
 import { exportMovie } from '../media'
 import { platform } from '../platform'
+import { onlyLight, withLight } from '../platform/copies'
 import { fpsOf, timecode } from '../core/time'
 import { messageOf } from './autosave'
 import { Modal } from './Modal'
@@ -24,6 +25,8 @@ export function ExportDialog() {
   const [note, setNote] = useState('')
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const run = useRef<AbortController | null>(null)
+  /** Names of videos whose original is missing while a light copy is here: the export asks first. */
+  const [onlyCopies, setOnlyCopies] = useState<string[] | null>(null)
   const running = status.kind === 'running'
   const empty = projectDuration(project) === 0
   const { fps } = project.settings
@@ -35,7 +38,7 @@ export function ExportDialog() {
     useUi.setState({ dialog: null })
   }
 
-  const start = async () => {
+  const start = async (useCopies = false) => {
     const p = useEditor.getState().project
     const size = sizes[sizeIndex]
     const q = EXPORT_QUALITY[quality]
@@ -44,8 +47,15 @@ export function ExportDialog() {
     setStatus({ kind: 'running' })
     setProgress(0)
     setNote('')
+    setOnlyCopies(null)
     try {
-      const res: ExportResult = await exportMovie(p, {
+      const gone = await onlyLight(p)
+      if (gone.length && !useCopies) {
+        setStatus({ kind: 'idle' })
+        return setOnlyCopies(gone.map(a => a.name))
+      }
+      const film = gone.length ? await withLight(p, gone) : p
+      const res: ExportResult = await exportMovie(film, {
         format, width: size.width, height: size.height, fps: p.settings.fps,
         videoBitrate: q.videoBitrate, audioBitrate: q.audioBitrate,
       }, (f, n) => { setProgress(f); if (n) setNote(n) }, ac.signal)
@@ -78,6 +88,13 @@ export function ExportDialog() {
         <div className="export-black" role="alert">
           <span>The picture ends at {timecode(seen, fps)}, but the sound goes on. The last {(black / fpsOf(fps)).toFixed(2)} s will be black.</span>
           <button className="btn" onClick={() => useEditor.getState().edit(p => cutAfter(p, pictureEnd(p)))}>End with the picture</button>
+        </div>
+      )}
+      {onlyCopies && (
+        <div className="export-black" role="alert">
+          <span>The original is missing for {onlyCopies.join(', ')}. Export with the light copy? The picture there will only be 720p.</span>
+          <button className="btn" onClick={() => void start(true)}>Export with the light copy</button>
+          <button className="btn" onClick={() => setOnlyCopies(null)}>Don’t export</button>
         </div>
       )}
       <div className="form-row"><label htmlFor="ex-format">Format</label>

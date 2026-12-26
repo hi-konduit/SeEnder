@@ -6,3 +6,10 @@ export function unusedMedia(gone: Asset[], kept: Project[]): Id[] {
   return [...new Set(gone.map(a => a.id))].filter(id =>
     !others.some(o => o.id === id || o.path?.replaceAll('\\', '/').includes(`/media/${id}/`)))
 }
+
+/** Every media id any of these projects needs a file of: its own, and ids in paths into copies. */
+export function keptIds(projects: Project[]): Set<Id> {
+  const assets = projects.flatMap(p => Object.values(p.assets))
+  const inPaths = assets.flatMap(a => a.path?.replaceAll('\\', '/').match(/(?<=\/media\/)[^/]+(?=\/)/g) ?? [])
+  return new Set([...assets.map(a => a.id), ...inPaths])
+}

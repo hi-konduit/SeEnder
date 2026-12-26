@@ -1,6 +1,8 @@
+import { BackupDialog } from '../backup/Panel'
 import { useUi } from './uiState'
 import { ExportDialog } from './Export'
 import { XmlExportDialog, XmlImportDialog } from './Fcpxml'
+import { UnusedDialog } from './Unused'
 
 /** The one dialog that is open, if any. */
 export function Dialogs() {
@@ -8,5 +10,7 @@ export function Dialogs() {
   if (dialog === 'movie') return <ExportDialog />
   if (dialog === 'xml-export') return <XmlExportDialog />
   if (dialog === 'xml-import') return <XmlImportDialog />
+  if (dialog === 'backup') return <BackupDialog />
+  if (dialog === 'unused') return <UnusedDialog />
   return null
 }
