@@ -23,7 +23,7 @@ fn plan_of(dir: &Path, expression: &str, seconds: u64, sounds: Vec<Sound>) -> Pl
     Plan {
         format: "mp4".into(), width: 64, height: 36, frame: Frame { width: 64, height: 36, x: 0, y: 0 }, fps: Fps { num: 30, den: 1 },
         frames: seconds * 30, video_bitrate: 1_000_000, audio_bitrate: 128_000, files: vec![Input { path, name: "in.wav".into() }],
-        segments: vec![Segment { frames: seconds * 30, layers: vec![] }], sounds,
+        luts: vec![], segments: vec![Segment { frames: seconds * 30, layers: vec![] }], sounds,
     }
 }
 

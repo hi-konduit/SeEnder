@@ -126,7 +126,7 @@ describe('speed', () => {
         expect(Math.abs(first / RATE - want), `rate ${rate}, second ${second}`).toBeLessThan(1 / 30)
       }
     }
-  })
+  }, 30_000) // a minute of sound, on a computer that may be busy
 })
 
 describe('EQ', () => {
