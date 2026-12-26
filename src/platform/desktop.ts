@@ -1,7 +1,10 @@
 /** The Linux app: files stay where they are on disk and are read in pieces. The Rust side is in src-tauri/src/files.rs. */
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
-import type { Platform } from '../core/contracts'
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
+import type { ExportResult, Platform } from '../core/contracts'
 import type { Asset, Id, Project, Rational } from '../core/types'
+import { drawLayer } from '../media/compositor'
+import { layersAt } from '../media/layers'
+import { missingMessage, renderPlan, type RenderPlan } from './render-plan'
 
 interface Stream {
   codec_type: string; codec_name: string; width?: number; height?: number; avg_frame_rate?: string; duration?: string
@@ -9,7 +12,7 @@ interface Stream {
 }
 export interface MediaFile { path: string; name: string; size: number; probe: { streams: Stream[]; format: { duration?: string; format_name: string } } }
 
-const STILLS = ['image2', 'png_pipe', 'jpeg_pipe', 'webp_pipe', 'bmp_pipe', 'gif']
+const STILLS = ['image2', 'png_pipe', 'jpeg_pipe', 'jpeg_mpf', 'webp_pipe', 'bmp_pipe', 'gif']
 
 function rational(text = ''): Rational | undefined {
   const [num, den] = text.split('/').map(Number)
@@ -90,6 +93,22 @@ function find(asset: Asset) {
   return f
 }
 
+/** A title as the viewer draws it, on a see-through picture of the film's frame. */
+async function titlePicture(p: Project, plan: RenderPlan, clipId: Id): Promise<Blob> {
+  const canvas = new OffscreenCanvas(plan.box.width, plan.box.height)
+  const ctx = canvas.getContext('2d')!
+  const fit = Math.min(plan.width / p.settings.width, plan.height / p.settings.height)
+  ctx.setTransform(fit, 0, 0, fit, 0, 0)
+  for (let frame = 0; frame < plan.frames; frame++) {
+    const layer = layersAt(p, frame).find(l => l.clip.id === clipId)
+    if (!layer) continue
+    // Its strength changes from frame to frame and is in the plan.
+    drawLayer(ctx, { project: p, layers: [{ layer: { ...layer, opacity: 1, weight: 1 }, picture: null }] }, 0)
+    break
+  }
+  return canvas.convertToBlob({ type: 'image/png' })
+}
+
 export const desktop: Platform = {
   kind: 'desktop',
   pickMedia: async () => (await invoke<MediaFile[]>('pick_media')).map(f => assetFrom(f)),
@@ -106,13 +125,53 @@ export const desktop: Platform = {
   },
   async open(asset) {
     const f = await find(asset)
-    return f && new DiskBlob(convertFileSrc(f.path), 0, f.size)
+    if (!f) return null
+    const disk = new DiskBlob(convertFileSrc(f.path), 0, f.size)
+    // createImageBitmap reads the browser's own bytes, not ours, so a picture is read into memory whole.
+    return asset.kind === 'image' ? new Blob([await disk.arrayBuffer()]) : disk
   },
   url: async asset => ((await find(asset)) ? convertFileSrc(asset.path!) : null),
   async save(name, data) {
     const path = await invoke<string | null>('save_dialog', { name })
     if (path) await write(path, data)
     return path
+  },
+  async exportNative(p, o, progress, signal) {
+    signal.throwIfAborted()
+    const plan = renderPlan(p, o)
+    const gone: string[] = []
+    // Opening them again also lets the render read them after a restart.
+    for (const f of plan.files) {
+      opened.delete(f.assetId)
+      if (!(await find(p.assets[f.assetId]))) gone.push(f.name)
+    }
+    if (gone.length) throw new Error(missingMessage(gone))
+
+    const name = `${p.name.replace(/[/\\]/g, '-') || 'Film'}.${o.format}`
+    const output = await invoke<string | null>('export_dialog', { name, format: o.format })
+    const cancelled = () => new DOMException('Export cancelled', 'AbortError')
+    if (!output) throw cancelled()
+    signal.throwIfAborted()
+
+    const job = await invoke<number>('export_begin')
+    const cancel = () => void invoke('export_cancel', { job })
+    signal.addEventListener('abort', cancel)
+    try {
+      for (const [title, clipId] of plan.titles.entries()) {
+        const png = await titlePicture(p, plan, clipId)
+        await invoke('export_title', new Uint8Array(await png.arrayBuffer()), { headers: { job: String(job), title: String(title) } })
+      }
+      signal.throwIfAborted()
+      const steps = new Channel<{ fraction: number; note: string }>()
+      steps.onmessage = s => progress(s.fraction, s.note)
+      const done = await invoke<{ bytes: number; encoder: string }>('export_run', { job, plan, output, progress: steps })
+      return { ...done, path: output } satisfies ExportResult
+    } catch (e) {
+      cancel()
+      throw signal.aborted ? cancelled() : e instanceof Error ? e : new Error(String(e))
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
   },
   storeProject: p => invoke('store_project', { id: p.id, json: JSON.stringify(p) }),
   listProjects: () => invoke('list_projects'),
