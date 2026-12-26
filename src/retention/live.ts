@@ -1,7 +1,7 @@
 /** One report for the whole app: files are measured once, in the background, and it is worked out again after edits. */
 import { useSyncExternalStore } from 'react'
 import type { AssetAnalysis, RetentionReport } from '../core/contracts'
-import { placeAll } from '../core/ops'
+import { everyClip } from '../core/craft'
 import { useEditor } from '../core/store'
 import type { Asset, Id } from '../core/types'
 import { analyzeAsset } from '../media'
@@ -27,7 +27,7 @@ let stop: (() => void) | undefined
 
 function usedAssets(): Asset[] {
   const { project } = useEditor.getState()
-  const ids = new Set(placeAll(project).flatMap(c => (c.clip.enabled && c.clip.assetId ? [c.clip.assetId] : [])))
+  const ids = new Set(everyClip(project).flatMap(c => (c.enabled && c.assetId ? [c.assetId] : [])))
   return [...ids].flatMap(id => project.assets[id] ?? [])
 }
 

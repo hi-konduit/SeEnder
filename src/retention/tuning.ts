@@ -41,6 +41,9 @@ export const T = {
   // A sudden change: this big, `cutRise` times the sample before and `cutFall` times the one after, is a cut.
   motionCut: 0.04, cutRise: 3, cutFall: 1.5,
 
+  // A keyframed zoom or pan, as motion: growing by a sixth over 3 s reads about 0.02, over 1 s it counts as lively.
+  keyMotion: 1.8,
+
   // Sound, dBFS.
   silenceDb: -48, soundScore: 0.7, deadAirScore: -3.5,
   dynamicsDb: 7, dynamicsSeconds: 3, dynamicsScore: 0.4, // the loudness rising and falling keeps ears awake
