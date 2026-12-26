@@ -229,7 +229,7 @@ function MediaTile({ asset, fps, selected, onMenu }: { asset: Asset; fps: Ration
     return () => { alive = false }
     // The asset id and the time are what the picture depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [asset.id, at, isAudio])
+  }, [asset, at, isAudio])
 
   useEffect(() => {
     const c = canvas.current

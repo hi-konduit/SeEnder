@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { LightCopyNote } from '../collab/Collab'
 import { cutAfter, pictureEnd, projectDuration } from '../core/ops'
 import { useEditor } from '../core/store'
 import type { ExportResult } from '../core/contracts'
@@ -72,6 +73,7 @@ export function ExportDialog() {
         <button className="btn primary" disabled={running || empty} onClick={() => void start()}>Export</button>
       </>}>
       {empty && <p className="error-text">The timeline is empty. Add a clip first, then export.</p>}
+      <LightCopyNote />
       {seen > 0 && black > 0 && !running && (
         <div className="export-black" role="alert">
           <span>The picture ends at {timecode(seen, fps)}, but the sound goes on. The last {(black / fpsOf(fps)).toFixed(2)} s will be black.</span>

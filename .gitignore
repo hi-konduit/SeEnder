@@ -7,3 +7,4 @@ src-tauri/gen/
 proof/
 # Apple's DTD is Apple's copyright: fetched for tests, never shipped
 tests/fixtures/*.dtd
+server/data/

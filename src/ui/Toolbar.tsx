@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Collab } from '../collab/Collab'
 import { useEditor } from '../core/store'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
 import { Icon } from './icons'
@@ -41,8 +42,9 @@ export function Toolbar() {
         <button className="btn" aria-label="Export Final Cut XML" onClick={() => openDialog('xml-export')} title="Save the project as a Final Cut Pro .fcpxml file">
           <Icon name="share" /><span>Export XML</span>
         </button>
+        <Collab />
         <button className="btn primary" aria-label="Share: export movie" onClick={() => openDialog('movie')} title="Export a movie file">
-          <Icon name="share" /><span className="lbl">Share</span>
+          <Icon name="share" /><span className="lbl">Export</span>
         </button>
         <button className="icon-btn narrow-only" aria-label="Inspector" title="Inspector" aria-pressed={drawer === 'inspector'} onClick={() => toggleDrawer('inspector')}>
           <Icon name="panel-right" label="Inspector" />

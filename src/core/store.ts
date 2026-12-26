@@ -38,7 +38,17 @@ interface EditorState {
   setZoom(pxPerFrame: number): void
 }
 
-const settle = (p: Project, s: EditorState) => ({
+/** A shared project (collab/session.ts): edits go into the shared document, and undo takes back only your own. */
+export interface Room {
+  edit(prev: Project, next: Project, merge: boolean): void
+  add(prev: Project, next: Project): void
+  undo(): void
+  redo(): void
+}
+let room: Room | null = null
+export const setRoom = (r: Room | null) => { room = r }
+
+export const settle = (p: Project, s: Pick<EditorState, 'selection' | 'playhead'>) => ({
   project: p,
   selection: s.selection.filter(id => findPlaced(p, id)),
   playhead: Math.min(s.playhead, projectDuration(p)),
@@ -52,6 +62,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const s = get()
     const next = fn(s.project)
     if (next === s.project) return
+    if (room) return room.edit(s.project, next, merge)
     set({ ...settle(next, s), past: merge && s.past.length ? s.past : [...s.past, s.project].slice(-UNDO_LIMIT), future: [] })
   },
   addAssets(assets, settings) {
@@ -64,14 +75,17 @@ export const useEditor = create<EditorState>((set, get) => ({
       settings: settings && !p.storyline.length && JSON.stringify(p.settings) === before ? settings : p.settings,
       assets: { ...p.assets, ...added },
     })
+    if (room) return room.add(s.project, add(s.project))
     set({ project: add(s.project), past: s.past.map(add), future: s.future.map(add) })
   },
   undo() {
+    if (room) return room.undo()
     const s = get()
     const prev = s.past.at(-1)
     if (prev) set({ ...settle(prev, s), past: s.past.slice(0, -1), future: [s.project, ...s.future] })
   },
   redo() {
+    if (room) return room.redo()
     const s = get()
     const [next, ...future] = s.future
     if (next) set({ ...settle(next, s), past: [...s.past, s.project], future })
