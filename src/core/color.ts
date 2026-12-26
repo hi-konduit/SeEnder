@@ -23,9 +23,11 @@ const punch = (c: Rgb, amount: number) => each(c, v => v + (v * v * (3 - 2 * v) 
 const LOOK: Record<string, { name: string; make: (c: Rgb) => Rgb }> = {
   'teal-orange': {
     name: 'Teal and orange',
+    // Warm things go orange, cool things and shadows go teal; black stays black.
     make: c => {
-      const l = luma(c), dark = (1 - l) ** 2, light = l * l
-      return punch([c[0] - 0.1 * dark + 0.12 * light + 0.04 * l * (1 - l), c[1] + 0.04 * dark + 0.02 * light, c[2] + 0.12 * dark - 0.12 * light], 0.4)
+      const l = luma(c), warm = Math.max(-1, Math.min(1, (c[0] - c[2]) * 2.5))
+      const dark = (1 - l) ** 2 * Math.min(1, l * 5)
+      return punch([c[0] + 0.11 * warm - 0.1 * dark, c[1] + (warm < 0 ? -0.07 * warm : 0.01 * warm) + 0.04 * dark, c[2] - 0.11 * warm * (warm > 0 ? 1 : 0.2) + 0.1 * dark], 0.3)
     },
   },
   'warm-film': {
