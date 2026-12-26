@@ -52,6 +52,8 @@ export async function exportMovie(p: Project, o: ExportOptions, progress: Progre
   const rate = 48000
   const video = { width, height, bitrate: o.videoBitrate }
   const sound = { numberOfChannels: 2, sampleRate: rate, bitrate: o.audioBitrate }
+  // Linux browsers and older Safari have no AAC encoder; this one is WebAssembly, loaded only when it is needed.
+  if (!(await canEncodeAudio('aac', sound))) (await import('@mediabunny/aac-encoder')).registerAacEncoder()
   const chosen = plan(o.format, {
     avc: await canEncodeVideo('avc', video), vp9: await canEncodeVideo('vp9', video), vp8: await canEncodeVideo('vp8', video),
     aac: await canEncodeAudio('aac', sound), opus: await canEncodeAudio('opus', sound),
