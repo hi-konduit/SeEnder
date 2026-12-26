@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { projectDuration, updateClip } from '../core/ops'
+import { setValue } from '../core/craft'
+import { findPlaced, projectDuration } from '../core/ops'
 import { useEditor } from '../core/store'
-import type { Clip, Project } from '../core/types'
+import type { Clip, Project, Transform } from '../core/types'
 import { timecode } from '../core/time'
 import { IMPORT_ERROR } from '../platform/web'
 import { titleBox } from './compositor'
@@ -51,13 +52,14 @@ function Titles() {
   const k = Math.min(size.w / W, size.h / H)
   if (rate) return <div className="viewer-titles" ref={stage} />
 
-  const grab = (e: React.PointerEvent, clip: Clip) => {
+  const grab = (e: React.PointerEvent, clip: Clip, from: Transform) => {
     if (e.button !== 0) return
     e.preventDefault()
     const el = e.currentTarget as HTMLElement
     el.setPointerCapture(e.pointerId)
     useEditor.getState().select([clip.id])
-    const from = clip.transform
+    // An animated title gets a keyframe here; any other just moves.
+    const local = playhead - findPlaced(project, clip.id)!.at
     const catchAt = 8 / (H * k)
     let merge = false
     const move = (m: PointerEvent) => {
@@ -68,7 +70,7 @@ function Titles() {
       if (middle.x) x = 0
       if (middle.y) y = 0
       setGuides(middle)
-      useEditor.getState().edit(p => updateClip(p, clip.id, { transform: { ...from, x, y } }), merge)
+      useEditor.getState().edit(p => setValue(setValue(p, clip.id, 'x', local, x), clip.id, 'y', local, y), merge)
       merge = true
     }
     const up = () => {
@@ -90,7 +92,7 @@ function Titles() {
         const turn = (t.rotation * Math.PI) / 180
         const x = size.w / 2 + (t.x * H + b.x * t.scale * Math.cos(turn)) * k, y = size.h / 2 + (t.y * H + b.x * t.scale * Math.sin(turn)) * k
         return <div key={clip.id} className={selection.includes(clip.id) ? 'viewer-title sel' : 'viewer-title'} data-testid="viewer-title"
-          title="Drag to place the title" onPointerDown={e => grab(e, clip)}
+          title="Drag to place the title" onPointerDown={e => grab(e, clip, t)}
           style={{ width: w, height: h, transform: `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${t.rotation}deg)` }} />
       })}
       {guides?.x && <i className="viewer-guide" style={{ left: size.w / 2, top: (size.h - H * k) / 2, width: 1, height: H * k }} />}

@@ -103,7 +103,7 @@ try {
 
   // What the viewer draws must be what the movie shows.
   const W = 90, H = Math.round(W * film.settings.height / film.settings.width)
-  for (const [name, frame] of [['plain and see-through', 30], ['early dissolve', film.cut - 8], ['late dissolve', film.cut + 8], ['fade out', film.total - 6]]) {
+  const agree = async (file, name, frame) => {
     const seen = await app.run(`
       const { Compositor } = await import('/src/media/compositor.ts'), p = window.editor.getState().project, k = new Compositor()
       const big = new OffscreenCanvas(p.settings.width, p.settings.height); k.draw(big.getContext('2d'), await k.prepare(p, args[0])); k.dispose()
@@ -115,11 +115,13 @@ try {
         n[to]++; for (let c = 0; c < 3; c++) sum[to * 3 + c] += d[at + c]
       }
       return [...sum].map((v, i) => Math.round(v / n[Math.floor(i / 3)]))`, frame, W, H)
-    const made = execFileSync('ffmpeg', ['-v', 'error', '-i', movie, '-vf', `select=eq(n\\,${frame}),scale=${W}:${H}:flags=area`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+    const made = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${frame}),scale=${W}:${H}:flags=area`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
     const off = seen.reduce((n, x, i) => n + Math.abs(x - made[i]), 0) / seen.length
     const light = seen.reduce((n, x) => n + x, 0) / seen.length
     check(`viewer and movie agree: ${name}`, seen.length === made.length && off < 4, `off by ${off.toFixed(1)} of 255, brightness ${light.toFixed(0)}`)
   }
+  for (const [name, frame] of [['plain and see-through', 30], ['early dissolve', film.cut - 8], ['late dissolve', film.cut + 8], ['fade out', film.total - 6]])
+    await agree(movie, name, frame)
 
   await click('Close')
   await click('Export Final Cut XML')
@@ -128,6 +130,97 @@ try {
   copyFileSync(target.xml, path.join(out, 'desktop-project.fcpxml'))
   check('Final Cut XML is saved', true)
   await click('Close')
+
+  // Keyframes, speed, colour and a compound, one after another. The first film comes back afterwards.
+  const parts = await app.run(`
+    const ops = await import('/src/core/ops.ts'), craft = await import('/src/core/craft.ts'), { NEUTRAL } = await import('/src/core/color.ts'), s = window.editor.getState()
+    window.__film = s.project
+    const videos = Object.values(s.project.assets).filter(a => a.kind === 'video' && a.hasVideo)
+    const parts = {}
+    let q = { ...s.project, storyline: [] }
+    const add = (name, asset, length, change = (p) => p, start = 15) => {
+      q = ops.appendClips(q, [ops.clipFromAsset(q, asset, start, length)])
+      const id = q.storyline.at(-1).id
+      q = change(q, id)
+      parts[name] = { at: ops.startOf(q, q.storyline.length - 1), length: q.storyline.at(-1).duration }
+    }
+    const one = videos[0], two = videos[1] ?? videos[0]
+    const line = (p, id, prop, from, to, frames) => craft.setKeys(p, id, prop, [{ frame: 0, value: from }, { frame: frames - 1, value: to }])
+    add('zoom', one, 30, (p, id) => line(line(p, id, 'scale', 1, 1.6, 30), id, 'rotation', 0, 6, 30))
+    add('pan', two, 30, (p, id) => line(ops.updateClip(p, id, { transform: { x: 0, y: 0, scale: 1.4, rotation: 0 } }), id, 'x', -0.1, 0.1, 30))
+    add('ramp', one, 60, (p, id) => craft.speedRamp(p, id, 0.5, 2))
+    add('reversed', two, 45, (p, id) => craft.setSpeed(p, id, -1))
+    add('colour', one, 30, (p, id) => ops.updateClip(p, id, { color: { ...NEUTRAL, look: 'teal-orange', exposure: 0.5, contrast: 0.2 } }))
+    add('compound', one, 30, (p, id) => {
+      let r = ops.connectClip(p, { ...ops.clipFromAsset(p, two, 30, 30), transform: { x: 0.1, y: -0.2, scale: 0.4, rotation: -8 } }, ops.startOf(p, p.storyline.length - 1))
+      const pip = r.storyline.at(-1).connected[0].id
+      r = line(r, pip, 'x', -0.12, 0.12, 30)
+      const g = craft.groupClips(r, [id])
+      r = ops.updateClip(g.project, g.id, { opacity: 0.9, transform: { x: 0.02, y: 0.03, scale: 0.85, rotation: 4 }, color: { ...NEUTRAL, look: 'warm-film' } })
+      return r
+    })
+    add('slow zoom', one, 1, (p, id) => line(craft.holdFrame(p, id, 0, 59), id, 'scale', 1, 1.06, 60))
+    add('animated title', two, 30, (p, id) => {
+      const r = ops.connectClip(p, ops.titleClip(p, 'Zooming words', {}, 1), ops.startOf(p, p.storyline.length - 1))
+      return line(r, r.storyline.at(-1).connected[0].id, 'scale', 0.6, 2, 30)
+    })
+    s.edit(() => q)
+    s.seek(0)
+    return parts`)
+  await click('Share: export movie')
+  const t1 = Date.now()
+  await click('Export')
+  await until('the second export', `const t = document.querySelector('.export-status')?.innerText ?? ''; if (/failed/i.test(t)) throw new Error(t); return /^Saved to/.test(t)`, 600_000)
+  const moving = path.join(out, 'desktop-picture.mp4')
+  copyFileSync(target.movie, moving)
+  await click('Close')
+  const all = Object.values(parts).reduce((n, x) => n + x.length, 0)
+  console.log(`     ${all} frames in ${((Date.now() - t1) / 1000).toFixed(1)} s`)
+  const mid = name => parts[name].at + Math.floor(parts[name].length / 2)
+  for (const name of ['zoom', 'pan', 'ramp', 'reversed', 'colour', 'compound', 'animated title']) await agree(moving, name, mid(name))
+  await agree(moving, 'ramp, fast end', parts.ramp.at + parts.ramp.length - 3)
+
+  // A still picture under a slow zoom: every frame of the movie changes about as much as the one before.
+  const { at, length } = parts['slow zoom']
+  const gray = execFileSync('ffmpeg', ['-v', 'error', '-i', moving, '-vf', `select=between(n\\,${at}\\,${at + length - 2}),format=gray`, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], { maxBuffer: 1 << 30 })
+  const size = film.settings.width * film.settings.height
+  const steps = []
+  for (let f = 1; f < gray.length / size; f++) {
+    let n = 0
+    for (let i = 0; i < size; i++) n += Math.abs(gray[f * size + i] - gray[(f - 1) * size + i])
+    steps.push(n / size)
+  }
+  const sorted = [...steps].sort((a, b) => a - b), middle = sorted[sorted.length >> 1]
+  check('a slow zoom is smooth', steps.length > 40 && sorted[0] > 0.5 * middle && sorted.at(-1) < 1.6 * middle,
+    `${steps.length} steps, change ${sorted[0].toFixed(2)} to ${sorted.at(-1).toFixed(2)}, middle ${middle.toFixed(2)}`)
+
+  // The graphics card and the plain processor way colour a picture alike.
+  const colour = await app.run(`
+    const { colorize } = await import('/src/media/colorFilter.ts'), { bake, applyCube, NEUTRAL } = await import('/src/core/color.ts')
+    const cube = bake({ ...NEUTRAL, look: 'teal-orange', exposure: 0.5 })
+    const c = new OffscreenCanvas(64, 64), g = c.getContext('2d')
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) { g.fillStyle = 'rgb(' + x * 4 + ',' + y * 4 + ',' + ((x + y) * 2) + ')'; g.fillRect(x, y, 1, 1) }
+    const want = g.getImageData(0, 0, 64, 64).data
+    applyCube(want, cube)
+    const done = colorize(c, cube), back = new OffscreenCanvas(64, 64).getContext('2d')
+    back.drawImage(done, 0, 0)
+    const got = back.getImageData(0, 0, 64, 64).data
+    let most = 0
+    for (let i = 0; i < got.length; i++) most = Math.max(most, Math.abs(got[i] - want[i]))
+    return { webgl: !!new OffscreenCanvas(1, 1).getContext('webgl2'), most }`)
+  check('colour on the graphics card matches the processor', colour.most <= 2, `WebGL2 ${colour.webgl ? 'yes' : 'no'}, at most ${colour.most} of 255 apart`)
+
+  // Backwards and fast clips still play in the viewer.
+  for (const name of ['reversed', 'ramp']) {
+    await app.run(`const s = window.editor.getState(); s.seek(args[0]); s.select([])`, parts[name].at)
+    await wait(500)
+    await press(' ')
+    await wait(1200)
+    await press(' ')
+    const stats = await app.run(`const d = document.querySelector('[data-testid=viewer-canvas]').dataset; return { drawn: +d.drawn, dropped: +d.dropped }`)
+    check(`the viewer keeps up: ${name}`, stats.drawn > stats.dropped, `${stats.drawn} drawn, ${stats.dropped} skipped`)
+  }
+  await app.run(`window.editor.getState().edit(() => window.__film)`)
   await until('the project to be saved', `return document.querySelector('.save-state').innerText === 'Saved'`)
   await app.stop()
 

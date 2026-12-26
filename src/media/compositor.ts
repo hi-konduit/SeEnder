@@ -1,39 +1,47 @@
 /** Draws a frame of the film. The viewer and the export both use this. */
 import type { VideoSample } from 'mediabunny'
+import { bake, isNeutral, type Cube } from '../core/color'
 import { toSeconds } from '../core/time'
-import type { Project, TitleStyle } from '../core/types'
+import type { ColorGrade, Lut, Project, TitleStyle } from '../core/types'
+import { colorize } from './colorFilter'
 import { layersAt, type Layer } from './layers'
 import { VideoReader } from './reader'
 import { image, source } from './source'
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-type Picture = VideoSample | ImageBitmap | 'offline' | null
-export interface Scene { project: Project; layers: { layer: Layer; picture: Picture }[] }
+/** A compound's picture is the layers inside it. */
+type Picture = VideoSample | ImageBitmap | { inner: Drawn[] } | 'offline' | null
+interface Drawn { layer: Layer; picture: Picture }
+export interface Scene { project: Project; layers: Drawn[] }
 
 /** Open decoders kept beyond the ones on screen. */
 const SPARE_READERS = 4
 
 export class Compositor {
   private readers = new Map<string, VideoReader>()
-  private scratch?: OffscreenCanvas
 
   /** Decode everything the frame needs. Drawing afterwards is in one step, so a half-made frame is never seen. */
   async prepare(project: Project, frame: number): Promise<Scene> {
-    const layers = layersAt(project, frame)
     const used = new Set<string>()
-    const pictures = await Promise.all(layers.map(l => this.picture(project, l, used)))
+    const layers = await this.pictures(project, layersAt(project, frame), '', used)
     this.trim(used)
-    return { project, layers: layers.map((layer, i) => ({ layer, picture: pictures[i] })) }
+    return { project, layers }
   }
 
-  private async picture(project: Project, l: Layer, used: Set<string>): Promise<Picture> {
+  /** `path` names the compounds the layers are in: two uses of one compound each need their own decoder. */
+  private pictures(project: Project, layers: Layer[], path: string, used: Set<string>): Promise<Drawn[]> {
+    return Promise.all(layers.map(async layer => ({ layer, picture: await this.picture(project, layer, path, used) })))
+  }
+
+  private async picture(project: Project, l: Layer, path: string, used: Set<string>): Promise<Picture> {
     if (l.kind === 'title') return null
+    if (l.kind === 'compound') return l.inner ? { inner: await this.pictures(project, l.inner, `${path}${l.clip.id}/`, used) } : 'offline'
     const asset = l.assetId ? project.assets[l.assetId] : undefined
     if (!asset) return 'offline'
     if (l.kind === 'image') return (await image(asset)) ?? 'offline'
     const found = await source(asset)
     if (!found?.video) return 'offline'
-    const key = `${l.clip.id}/${asset.id}`
+    const key = `${path}${l.clip.id}/${asset.id}`
     used.add(key)
     const reader = this.readers.get(key) ?? new VideoReader(found.video)
     // Kept in order of last use.
@@ -53,16 +61,18 @@ export class Compositor {
 
   /** Open the decoders of clips that come on within `span` frames, at their first frame, so a cut does not stall. */
   async warm(project: Project, frame: number, span: number) {
-    const seen = new Set(layersAt(project, frame).map(l => l.clip.id))
-    const soon: Layer[] = []
+    const videos = (layers: Layer[], path = ''): { key: string; layer: Layer; path: string }[] => layers.flatMap(l =>
+      l.kind === 'video' ? [{ key: `${path}${l.clip.id}/${l.assetId}`, layer: l, path }] : videos(l.inner ?? [], `${path}${l.clip.id}/`))
+    const seen = new Set(videos(layersAt(project, frame)).map(v => v.key))
+    const soon: ReturnType<typeof videos> = []
     for (let f = frame + 1; f <= frame + span; f++)
-      for (const l of layersAt(project, f)) {
-        if (l.kind !== 'video' || seen.has(l.clip.id)) continue
-        seen.add(l.clip.id)
+      for (const v of videos(layersAt(project, f))) {
+        if (seen.has(v.key)) continue
+        seen.add(v.key)
         // A reader that exists is in use or already waiting where it should be.
-        if (!this.readers.has(`${l.clip.id}/${l.assetId}`)) soon.push(l)
+        if (!this.readers.has(v.key)) soon.push(v)
       }
-    await Promise.all(soon.map(l => this.picture(project, l, new Set())))
+    await Promise.all(soon.map(v => this.picture(project, v.layer, v.path, new Set())))
   }
 
   private trim(used: Set<string>) {
@@ -90,30 +100,7 @@ export class Compositor {
     ctx.beginPath()
     ctx.rect(place[4], place[5], settings.width * scale, settings.height * scale)
     ctx.clip()
-
-    for (let i = 0; i < scene.layers.length; i++) {
-      const { group } = scene.layers[i].layer
-      if (!group) {
-        ctx.setTransform(...place)
-        drawLayer(ctx, scene, i)
-        continue
-      }
-      // Cross dissolve: A*(1-t) + B*t, added on their own canvas and then laid over what is below.
-      if (!this.scratch || this.scratch.width !== width || this.scratch.height !== height) this.scratch = new OffscreenCanvas(width, height)
-      const mix = this.scratch.getContext('2d')!
-      mix.setTransform(1, 0, 0, 1, 0, 0)
-      mix.globalCompositeOperation = 'source-over'
-      mix.clearRect(0, 0, width, height)
-      mix.globalCompositeOperation = 'lighter'
-      while (scene.layers[i]?.layer.group === group) {
-        mix.setTransform(...place)
-        drawLayer(mix, scene, i++)
-      }
-      i--
-      ctx.setTransform(1, 0, 0, 1, 0, 0)
-      ctx.globalAlpha = 1
-      ctx.drawImage(this.scratch, 0, 0)
-    }
+    drawAll(ctx, scene, place)
     ctx.restore()
   }
 
@@ -123,53 +110,112 @@ export class Compositor {
   }
 }
 
+/** Canvases for in-between pictures. Compounds hold compounds, so there can be several in use at once. */
+const spare: OffscreenCanvas[] = []
+function borrow<T>(width: number, height: number, use: (canvas: OffscreenCanvas, ctx: OffscreenCanvasRenderingContext2D) => T): T {
+  const canvas = spare.pop() ?? new OffscreenCanvas(width, height)
+  if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.globalAlpha = 1
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.clearRect(0, 0, width, height)
+  try {
+    return use(canvas, ctx)
+  } finally {
+    spare.push(canvas)
+  }
+}
+
+/** Every layer over the ones before it, `place` being the step from the project's pixels to the canvas's. */
+function drawAll(ctx: Ctx, scene: Scene, place: readonly [number, number, number, number, number, number]) {
+  const { width, height } = ctx.canvas
+  for (let i = 0; i < scene.layers.length; i++) {
+    const { group } = scene.layers[i].layer
+    if (!group) {
+      ctx.setTransform(...place)
+      drawLayer(ctx, scene, i)
+      continue
+    }
+    // Cross dissolve: A*(1-t) + B*t, added on their own canvas and then laid over what is below.
+    borrow(width, height, (canvas, mix) => {
+      mix.globalCompositeOperation = 'lighter'
+      while (scene.layers[i]?.layer.group === group) {
+        mix.setTransform(...place)
+        drawLayer(mix, scene, i++)
+      }
+      i--
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.drawImage(canvas, 0, 0)
+    })
+  }
+}
+
 /** One layer, in the project's own pixels. The native export draws its title pictures with this too. */
 export function drawLayer(ctx: Ctx, { project, layers }: Scene, index: number) {
   const { layer: l, picture } = layers[index]
   const { width: W, height: H } = project.settings
   const t = l.transform
   ctx.save()
-  ctx.globalAlpha = l.opacity * l.weight
+  ctx.globalAlpha = Math.max(0, Math.min(1, l.opacity * l.weight))
   if (picture === 'offline') {
     ctx.fillStyle = '#a3131f'
     ctx.fillRect(0, 0, W, H)
     drawTitle(ctx, { text: 'Offline media', font: 'Helvetica Neue', size: Math.min(W, H) / 12, bold: true, color: '#ffffff', align: 'center' }, W, H)
   } else {
+    // How many canvas pixels one project pixel is, before the clip's own size.
+    const { a, b } = ctx.getTransform()
+    const film = Math.hypot(a, b)
+    const color = l.kind === 'title' || isNeutral(l.clip.color) ? undefined : cubeFor(l.clip.color!, project.luts)
     ctx.translate(W / 2 + t.x * H, H / 2 + t.y * H)
     ctx.rotate((t.rotation * Math.PI) / 180)
+    ctx.imageSmoothingQuality = 'high'
     if (l.kind === 'title') {
       ctx.scale(t.scale, t.scale)
       ctx.translate(-W / 2, -H / 2)
       if (l.clip.title) drawTitle(ctx, l.clip.title, W, H)
+    } else if (picture && 'inner' in picture) {
+      const w = W * t.scale, h = H * t.scale
+      borrow(Math.max(1, Math.round(W * film)), Math.max(1, Math.round(H * film)), (canvas, inside) => {
+        drawAll(inside, { project, layers: picture.inner }, [canvas.width / W, 0, 0, canvas.height / H, 0, 0])
+        ctx.drawImage(color ? colorize(canvas, color) : canvas, -w / 2, -h / 2, w, h)
+      })
     } else if (picture) {
       const video = 'displayWidth' in picture
       const sw = video ? picture.displayWidth : picture.width
       const sh = video ? picture.displayHeight : picture.height
       const fit = Math.min(W / sw, H / sh) * t.scale
       const w = sw * fit, h = sh * fit
-      ctx.imageSmoothingQuality = 'high'
-      if (video) drawVideo(ctx, picture, w, h)
+      // No more pixels than will be seen.
+      const k = Math.min(1, (w * film) / sw)
+      const fw = Math.max(1, Math.round(sw * k)), fh = Math.max(1, Math.round(sh * k))
+      const put = (on: OffscreenCanvasRenderingContext2D) => {
+        on.imageSmoothingQuality = 'high'
+        if (video) picture.draw(on, 0, 0, fw, fh)
+        else on.drawImage(picture, 0, 0, fw, fh)
+      }
+      if (color) borrow(fw, fh, (canvas, on) => { put(on); ctx.drawImage(colorize(canvas, color), -w / 2, -h / 2, w, h) })
+      // WebKit on Linux puts a video frame down solid, whatever the strength or mixing asked for. A canvas in between mixes right everywhere.
+      else if (video && (ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over'))
+        borrow(fw, fh, (canvas, on) => { put(on); ctx.drawImage(canvas, -w / 2, -h / 2, w, h) })
+      else if (video) picture.draw(ctx, -w / 2, -h / 2, w, h)
       else ctx.drawImage(picture, -w / 2, -h / 2, w, h)
     }
   }
   ctx.restore()
 }
 
-let flat: OffscreenCanvas | undefined
-
-/** WebKit on Linux puts a video frame down solid, whatever the strength or mixing asked for. A canvas in between mixes right everywhere. */
-function drawVideo(ctx: Ctx, picture: VideoSample, w: number, h: number) {
-  if (ctx.globalAlpha === 1 && ctx.globalCompositeOperation === 'source-over') return picture.draw(ctx, -w / 2, -h / 2, w, h)
-  const { a, b } = ctx.getTransform()
-  // No more pixels than will be seen.
-  const k = Math.min(1, (w * Math.hypot(a, b)) / picture.displayWidth)
-  const fw = Math.max(1, Math.round(picture.displayWidth * k)), fh = Math.max(1, Math.round(picture.displayHeight * k))
-  if (!flat || flat.width !== fw || flat.height !== fh) flat = new OffscreenCanvas(fw, fh)
-  const between = flat.getContext('2d')!
-  between.imageSmoothingQuality = 'high'
-  between.clearRect(0, 0, fw, fh)
-  picture.draw(between, 0, 0, fw, fh)
-  ctx.drawImage(flat, -w / 2, -h / 2, w, h)
+/** Cubes already worked out: baking one takes a few milliseconds, too long for every frame. */
+const cubes = new Map<string, Cube>()
+function cubeFor(color: ColorGrade, luts: Record<string, Lut> | undefined): Cube {
+  const key = JSON.stringify(color)
+  let cube = cubes.get(key)
+  if (!cube) {
+    cubes.set(key, (cube = bake(color, luts)))
+    if (cubes.size > 8) cubes.delete(cubes.keys().next().value!)
+  }
+  return cube
 }
 
 /** Words wrap inside 90% of the frame's width; the block is centred on the middle of the frame. */

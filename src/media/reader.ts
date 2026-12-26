@@ -6,12 +6,16 @@ import { VideoSampleSink, type InputVideoTrack, type VideoSample } from 'mediabu
 
 /** Further ahead than this it is quicker to seek than to decode up to it. */
 const RUN_ON = 1
+/** Frames kept while going backwards, as a decoder only runs forwards. Few, so that 4K fits and the decoder never runs out. */
+const KEPT_BYTES = 160e6, KEPT_MOST = 10
 
 export class VideoReader {
   private sink: VideoSampleSink
   private frames?: AsyncGenerator<VideoSample, void, unknown>
   private current: VideoSample | null = null
   private next: VideoSample | null = null
+  /** A short run of frames behind where it was, oldest first. */
+  private behind: VideoSample[] = []
   private busy: Promise<unknown> = Promise.resolve()
 
   constructor(track: InputVideoTrack) {
@@ -33,6 +37,13 @@ export class VideoReader {
   private async read(time: number) {
     // Half a millisecond of give, so that rounding never picks the frame before.
     const t = time + 0.0005
+    const oldest = this.behind[0] ?? this.current
+    const newest = this.behind.at(-1)
+    if (newest && t >= oldest!.timestamp && t < newest.timestamp + newest.duration)
+      return this.behind.findLast(s => s.timestamp <= t)!
+    // A small step back: decode the short run that leads up to it once, instead of seeking for every frame.
+    if (oldest && t < oldest.timestamp && oldest.timestamp - t < RUN_ON) return this.back(t, oldest)
+    if (newest) await this.stop()
     if (!this.current || t < this.current.timestamp || t > this.current.timestamp + RUN_ON) {
       await this.stop()
       this.frames = this.sink.samples(t)
@@ -52,9 +63,22 @@ export class VideoReader {
     return this.current
   }
 
+  private async back(t: number, was: VideoSample) {
+    const keep = Math.max(3, Math.min(KEPT_MOST, Math.floor(KEPT_BYTES / (was.codedWidth * was.codedHeight * 1.5))))
+    const step = was.duration || 1 / 30
+    await this.stop()
+    for await (const sample of this.sink.samples(Math.max(0, t - step * (keep - 1)), t + 1e-6)) {
+      this.behind.push(sample)
+      if (this.behind.length > keep) this.behind.shift()!.close()
+    }
+    return this.behind.findLast(s => s.timestamp <= t) ?? this.behind[0] ?? (this.current = await this.sink.getSample(t))
+  }
+
   private async stop() {
     this.current?.close()
     this.next?.close()
+    for (const s of this.behind) s.close()
+    this.behind = []
     this.current = this.next = null
     await this.frames?.return()
     this.frames = undefined

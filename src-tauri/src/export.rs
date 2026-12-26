@@ -48,6 +48,9 @@ pub struct Plan {
     pub video_bitrate: u64,
     pub audio_bitrate: u64,
     pub files: Vec<Input>,
+    /// .cube files, one for each different colour setting.
+    #[serde(default)]
+    pub luts: Vec<String>,
     pub segments: Vec<Segment>,
     pub sounds: Vec<Sound>,
 }
@@ -64,6 +67,9 @@ pub struct Layer {
     pub kind: String,
     pub input: usize,
     pub seconds: f64,
+    /// Seconds of the source per second of the film: below 0 backwards, 0 a held frame.
+    #[serde(default = "one")]
+    pub rate: f64,
     pub limit: f64,
     pub alpha: Vec<f64>,
     pub group: Option<String>,
@@ -71,7 +77,18 @@ pub struct Layer {
     pub y: f64,
     pub scale: f64,
     pub rotation: f64,
+    /// x, y, scale and rotation for every frame, when they are animated.
+    #[serde(default)]
+    pub moves: Vec<[f64; 4]>,
+    /// The largest scale the clip ever has.
+    #[serde(default = "one")]
+    pub zoom: f64,
+    pub lut: Option<usize>,
+    /// What is inside a compound.
+    #[serde(default)]
+    pub inner: Vec<Layer>,
 }
+fn one() -> f64 { 1.0 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sound {
@@ -135,55 +152,160 @@ fn ffmpeg() -> Command {
 /// Inputs, filter graph and command files of one segment.
 struct Graph { inputs: Vec<std::ffi::OsString>, filters: String, commands: Vec<(String, String)> }
 
-fn graph(plan: &Plan, facts: &[Facts], segment: &Segment) -> Result<Graph> {
-    let (fps, n) = (plan.fps, segment.frames);
-    let rate = format!("{}/{}", fps.num, fps.den);
-    let seconds = n as f64 * fps.den as f64 / fps.num as f64;
-    let (w, h) = (plan.frame.width, plan.frame.height);
-    let mut g = Graph { inputs: Vec::new(), filters: String::new(), commands: Vec::new() };
-    let canvas = |colour: &str, format: &str| format!("color=c={colour}:s={w}x{h}:r={rate},format={format},trim=end_frame={n}");
-    let _ = writeln!(g.filters, "{}[base0];", canvas("black", "gbrp"));
+/// A number that may change from frame to frame, as an FFmpeg expression of `on`, which counts frames from 1.
+/// Halved again and again, so that a long one is neither slow to work out nor deep to read.
+fn table(values: &[f64], first: usize) -> String {
+    if values.iter().all(|&v| v == values[0]) { return format!("{:.6}", values[0]) }
+    let half = values.len() / 2;
+    format!("if(lt(on,{}),{},{})", first + half + 1, table(&values[..half], first), table(&values[half..], first + half))
+}
 
-    for (i, layer) in segment.layers.iter().enumerate() {
-        let mut chain = format!("[{i}:v:0]");
+/// The corners of the perspective filter for a picture that sits in the middle of a canvas and is to be sized, turned and
+/// centred on (x, y). The filter maps the corners of pixels' indices, not of pixels, hence the halves.
+fn corners(moves: &[[f64; 4]], zoom: f64) -> String {
+    let (mut tx, mut ty, mut a, mut b) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for &[x, y, scale, rotation] in moves {
+        let size = scale.max(0.001) / zoom;
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        let (ax, by) = (size * cos, size * sin);
+        a.push(ax);
+        b.push(by);
+        tx.push(x - 0.5 + (ax - by) * 0.5);
+        ty.push(y - 0.5 + (ax + by) * 0.5);
+    }
+    let (tx, ty, a, b) = (table(&tx, 0), table(&ty, 0), table(&a, 0), table(&b, 0));
+    let mut out = String::new();
+    // Top left, top right, bottom left, bottom right.
+    for (i, (right, down)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+        let _ = write!(out, ":x{i}='{tx}+({a})*W*{}-({b})*H*{}'", right / 2.0, down / 2.0);
+        let _ = write!(out, ":y{i}='{ty}+({b})*W*{}+({a})*H*{}'", right / 2.0, down / 2.0);
+    }
+    out
+}
+
+struct Film<'a> {
+    plan: &'a Plan,
+    facts: &'a [Facts],
+    /// Frames in this segment.
+    n: u64,
+    g: Graph,
+    /// For names that are used only once.
+    next: usize,
+    inputs: usize,
+}
+
+impl Film<'_> {
+    fn rate(&self) -> String { format!("{}/{}", self.plan.fps.num, self.plan.fps.den) }
+    fn canvas(&self, colour: &str) -> String {
+        let (w, h) = (self.plan.frame.width, self.plan.frame.height);
+        format!("color=c={colour}:s={w}x{h}:r={},format=gbrp,trim=end_frame={}", self.rate(), self.n)
+    }
+    fn number(&mut self) -> usize {
+        self.next += 1;
+        self.next - 1
+    }
+    fn input(&mut self, args: impl IntoIterator<Item = std::ffi::OsString>) -> String {
+        self.g.inputs.extend(args);
+        self.inputs += 1;
+        format!("[{}:v:0]", self.inputs - 1)
+    }
+
+    /// A still repeated, one frame after another.
+    fn repeat(&self) -> String {
+        let (fps, n) = (self.plan.fps, self.n);
+        format!(",trim=end_frame=1,loop=loop=-1:size=1,settb={}/{},setpts=N,fps={},trim=end_frame={n}", fps.den, fps.num, self.rate())
+    }
+
+    /// The frames of a video layer at the film's rate, and which colour matrix they are read with.
+    fn video(&mut self, layer: &Layer) -> Result<(String, &'static str)> {
+        let (fps, n) = (self.plan.fps, self.n);
+        let seconds = n as f64 * fps.den as f64 / fps.num as f64;
+        let input = self.plan.files.get(layer.input).ok_or("bad plan")?;
+        let f = &self.facts[layer.input];
+        let speed = if layer.rate == 0.0 { 1.0 } else { layer.rate.abs() };
+        let held = layer.rate == 0.0;
+        // Backwards is read forwards from the earliest moment, and then turned round.
+        let from = if layer.rate < 0.0 { layer.seconds + layer.rate * (n - 1) as f64 * fps.den as f64 / fps.num as f64 } else { layer.seconds };
+        // The reader holds the first frame before the file and the last one after it.
+        let wanted = from.max(0.0).min(layer.limit);
+        let seek = (wanted - 0.5).max(0.0);
+        let mut args: Vec<std::ffi::OsString> = Vec::new();
+        if seek > 0.0 {
+            // Every frame from the key frame on: the one on screen may have started long before (screen
+            // recordings), and an exact seek would throw it away.
+            args.extend(["-noaccurate_seek".into(), "-ss".into(), format!("{seek:.6}").into()]);
+        }
+        args.extend(["-t".into(), format!("{:.6}", wanted - seek + seconds * speed + 2.0).into(), "-i".into(), file_arg(&input.path)]);
+        let mut chain = self.input(args);
+        // The viewer shows the last frame that has started half a millisecond after the asked time.
+        let shift = f.origin + from + 0.0005;
+        let last = f.origin + layer.limit + 0.0005;
+        let pad = seconds + (from - layer.limit).max(0.0) / speed + 2.0;
+        let faster = if speed == 1.0 { String::new() } else { format!("/{speed}") };
+        let _ = write!(
+            chain,
+            "select='lte(t,{last:.6})',settb=AVTB,setpts='(PTS-({shift_us})){faster}',tpad=stop_mode=clone:stop_duration={pad:.3},fps=fps={}:start_time=0:round=up,trim=end_frame={n},",
+            self.rate(), shift_us = (shift * 1e6).round() as i64,
+        );
+        if held {
+            let _ = write!(chain, "{},", &self.repeat()[1..]);
+        } else if layer.rate < 0.0 {
+            let _ = write!(chain, "reverse,settb={}/{},setpts=N,", fps.den, fps.num);
+        }
+        Ok((chain, if f.assume_709 { "bt709" } else { "auto" }))
+    }
+
+    /// What is inside a compound, on a see-through canvas. It is drawn twice over black: in its colours, which gives
+    /// them multiplied by their strength, and all in white, which gives the strength itself.
+    fn compound(&mut self, layer: &Layer) -> Result<String> {
+        let (mut colour, mut white) = (Vec::new(), Vec::new());
+        for inner in &layer.inner {
+            let l = self.layer(inner)?;
+            let id = self.number();
+            let _ = writeln!(self.g.filters, "{l}split[c{id}][t{id}];\n[t{id}]lutrgb=r=255:g=255:b=255[w{id}];");
+            colour.push((inner, format!("[c{id}]")));
+            white.push((inner, format!("[w{id}]")));
+        }
+        let colour = self.stack(&colour);
+        let white = self.stack(&white);
+        let id = self.number();
+        // FFmpeg 8 has to be told that these colours carry their strength in them; before that it was never asked.
+        let tagged = if tags_alpha() { "setparams=alpha_mode=premultiplied," } else { "" };
+        let _ = writeln!(self.g.filters, "{white}extractplanes=r[a{id}];\n{colour}format=gbrap[p{id}];");
+        Ok(format!("[p{id}][a{id}]alphamerge,{tagged}unpremultiply=inplace=1,"))
+    }
+
+    /// One layer's picture, ready to be laid over another: sized (unless it moves), coloured, at its strength.
+    fn layer(&mut self, layer: &Layer) -> Result<String> {
+        let id = self.number();
+        let (w, h) = (self.plan.frame.width, self.plan.frame.height);
+        let moving = !layer.moves.is_empty();
         let mut matrix = "auto";
-        match layer.kind.as_str() {
+        let mut chain = match layer.kind.as_str() {
             "title" => {
-                g.inputs.extend(["-i".into(), format!("title{}.png", layer.input).into()]);
+                let path = format!("title{}.png", layer.input);
+                self.input(["-i".into(), path.into()])
             }
             "image" => {
-                let input = plan.files.get(layer.input).ok_or("bad plan")?;
+                let input = self.plan.files.get(layer.input).ok_or("bad plan")?;
                 // A % in a picture's name would otherwise be read as a numbered sequence.
-                if input.name.contains('%') { g.inputs.extend(["-pattern_type".into(), "none".into()]) }
-                g.inputs.extend(["-i".into(), file_arg(&input.path)]);
+                let plain = input.name.contains('%').then(|| ["-pattern_type".into(), "none".into()]);
+                let args = plain.into_iter().flatten().chain(["-i".into(), file_arg(&input.path)]).collect::<Vec<_>>();
+                self.input(args)
             }
+            "compound" => self.compound(layer)?,
             _ => {
-                let input = plan.files.get(layer.input).ok_or("bad plan")?;
-                let f = &facts[layer.input];
-                if f.assume_709 { matrix = "bt709" }
-                // The reader holds the first frame before the file and the last one after it.
-                let wanted = layer.seconds.max(0.0).min(layer.limit);
-                let seek = (wanted - 0.5).max(0.0);
-                if seek > 0.0 {
-                    // Every frame from the key frame on: the one on screen may have started long before (screen
-                    // recordings), and an exact seek would throw it away.
-                    g.inputs.extend(["-noaccurate_seek".into(), "-ss".into(), format!("{seek:.6}").into()]);
-                }
-                g.inputs.extend(["-t".into(), format!("{:.6}", wanted - seek + seconds + 2.0).into(), "-i".into(), file_arg(&input.path)]);
-                // The viewer shows the last frame that has started half a millisecond after the asked time.
-                let shift = f.origin + layer.seconds + 0.0005;
-                let last = f.origin + layer.limit + 0.0005;
-                let pad = seconds + (layer.seconds - layer.limit).max(0.0) + 2.0;
-                let _ = write!(
-                    chain,
-                    "select='lte(t,{last:.6})',settb=AVTB,setpts=PTS-({shift_us}),tpad=stop_mode=clone:stop_duration={pad:.3},fps=fps={rate}:start_time=0:round=up,trim=end_frame={n},",
-                    shift_us = (shift * 1e6).round() as i64,
-                );
+                let (chain, m) = self.video(layer)?;
+                matrix = m;
+                chain
             }
-        }
-        // Fitted inside the frame, then the clip's scale. A title picture is already the frame's size.
-        let k = format!("min({w}/(iw*sar),{h}/ih)*{}", layer.scale);
-        if layer.kind == "title" {
+        };
+        let still = matches!(layer.kind.as_str(), "title" | "image");
+        // Fitted inside the frame, then the clip's scale. A moving picture is made as big as it ever gets and sized later.
+        let size = if moving { layer.zoom.max(0.001) } else { layer.scale };
+        let k = format!("min({w}/(iw*sar),{h}/ih)*{size}");
+        if layer.kind == "title" && !moving {
+            // Drawn for exactly this frame, with its place, size and turn in it.
             chain.push_str("format=gbrap");
         } else {
             let _ = write!(
@@ -191,73 +313,119 @@ fn graph(plan: &Plan, facts: &[Facts], segment: &Segment) -> Result<Graph> {
                 "scale=w='max(1,round(iw*sar*{k}))':h='max(1,round(ih*{k}))':in_color_matrix={matrix}:flags=bicubic+accurate_rnd+full_chroma_int,format=gbrap,setsar=1"
             );
         }
-        if layer.rotation.rem_euclid(360.0) != 0.0 {
-            let a = layer.rotation.to_radians();
-            let _ = write!(chain, ",rotate=a={a}:ow='rotw({a})':oh='roth({a})':c=black@0");
+        if let Some(lut) = layer.lut {
+            let _ = write!(chain, ",lut3d=file=lut{lut}.cube:interp=trilinear");
         }
-        if layer.kind != "video" {
-            let _ = write!(chain, ",trim=end_frame=1,loop=loop=-1:size=1,settb={}/{},setpts=N,fps={rate},trim=end_frame={n}", fps.den, fps.num);
+        if moving {
+            if layer.moves.len() as u64 != self.n { return Err("bad plan".into()) }
+            // A see-through margin, at least the size of the frame, with the picture exactly in its middle.
+            let _ = write!(chain, ",pad=w='iw+2*ceil(max(4,{w}-iw)/2)':h='ih+2*ceil(max(4,{h}-ih)/2)':x='(ow-iw)/2':y='(oh-ih)/2':color=black@0");
+            if still { chain.push_str(&self.repeat()) }
+            // Sub-pixel, so that a slow zoom is smooth. Colours are weighed by their strength on the way, or edges turn grey.
+            let _ = write!(
+                chain,
+                ",premultiply=inplace=1,perspective=sense=destination:interpolation=cubic:eval=frame{},unpremultiply=inplace=1,crop={w}:{h}:0:0",
+                corners(&layer.moves, size)
+            );
+        } else {
+            if layer.rotation.rem_euclid(360.0) != 0.0 {
+                let a = layer.rotation.to_radians();
+                let _ = write!(chain, ",rotate=a={a}:ow='rotw({a})':oh='roth({a})':c=black@0");
+            }
+            if still { chain.push_str(&self.repeat()) }
         }
         let first = *layer.alpha.first().ok_or("bad plan")?;
         if layer.alpha.len() > 1 {
             // A fade or a dissolve: the strength of every frame is sent to the filter just ahead of it.
+            let fps = self.plan.fps;
             let mut commands = String::new();
             let mut was = first;
             for (frame, &alpha) in layer.alpha.iter().enumerate().skip(1) {
                 if alpha == was { continue }
                 was = alpha;
                 let at = (frame as f64 - 0.5) * fps.den as f64 / fps.num as f64;
-                let _ = writeln!(commands, "{at:.6} colorchannelmixer@a{i} aa {alpha};");
+                let _ = writeln!(commands, "{at:.6} colorchannelmixer@a{id} aa {alpha};");
             }
-            let file = format!("alpha{i}.cmd");
-            let _ = write!(chain, ",sendcmd=f={file},colorchannelmixer@a{i}=aa={first}");
-            g.commands.push((file, commands));
+            let file = format!("alpha{id}.cmd");
+            let _ = write!(chain, ",sendcmd=f={file},colorchannelmixer@a{id}=aa={first}");
+            self.g.commands.push((file, commands));
         } else if first < 1.0 {
             let _ = write!(chain, ",colorchannelmixer=aa={first}");
         }
-        let _ = writeln!(g.filters, "{chain}[l{i}];");
+        let _ = writeln!(self.g.filters, "{chain}[l{id}];");
+        Ok(format!("[l{id}]"))
     }
 
-    let place = |layer: &Layer| {
-        format!("overlay=x='floor({}-overlay_w/2+0.5)':y='floor({}-overlay_h/2+0.5)':format=gbrp", layer.x, layer.y)
-    };
-    let (mut base, mut i) = (0, 0);
-    while i < segment.layers.len() {
-        let layer = &segment.layers[i];
-        let together = match &layer.group {
-            Some(group) => segment.layers[i..].iter().take_while(|l| l.group.as_ref() == Some(group)).count(),
-            None => 1,
-        };
-        if together == 1 {
-            let _ = writeln!(g.filters, "[base{base}][l{i}]{}[base{}];", place(layer), base + 1);
+    /// The layers over black, bottom first.
+    fn stack(&mut self, layers: &[(&Layer, String)]) -> String {
+        let place = |layer: &Layer| if layer.moves.is_empty() {
+            format!("overlay=x='floor({}-overlay_w/2+0.5)':y='floor({}-overlay_h/2+0.5)':format=gbrp", layer.x, layer.y)
         } else {
-            // Cross dissolve: A*(1-t) + B*t, added together and then laid over what is below. On black, each layer
-            // comes out multiplied by its alpha; the same layer in white gives the alpha itself.
-            for (j, l) in segment.layers.iter().enumerate().skip(i).take(together) {
-                let _ = writeln!(g.filters, "[l{j}]split[c{j}][w{j}];\n{}[cb{j}];\n{}[ab{j}];", canvas("black", "gbrp"), canvas("black", "gbrp"));
-                let _ = writeln!(g.filters, "[cb{j}][c{j}]{}[colour{j}];", place(l));
-                let _ = writeln!(g.filters, "[w{j}]lutrgb=r=255:g=255:b=255[white{j}];\n[ab{j}][white{j}]{}[alpha{j}];", place(l));
-            }
-            for part in ["colour", "alpha"] {
-                let mut sum = format!("[{part}{i}]");
-                for j in i + 1..i + together {
-                    let _ = writeln!(g.filters, "{sum}[{part}{j}]blend=all_mode=addition[{part}sum{j}];");
-                    sum = format!("[{part}sum{j}]");
+            "overlay=format=gbrp".into()
+        };
+        let mut base = format!("[base{}]", self.number());
+        let _ = writeln!(self.g.filters, "{}{base};", self.canvas("black"));
+        let mut i = 0;
+        while i < layers.len() {
+            let (layer, stream) = &layers[i];
+            let together = match &layer.group {
+                Some(group) => layers[i..].iter().take_while(|(l, _)| l.group.as_ref() == Some(group)).count(),
+                None => 1,
+            };
+            let over = format!("[base{}]", self.number());
+            if together == 1 {
+                let _ = writeln!(self.g.filters, "{base}{stream}{}{over};", place(layer));
+            } else {
+                // Cross dissolve: A*(1-t) + B*t, added together and then laid over what is below. On black, each layer
+                // comes out multiplied by its alpha; the same layer in white gives the alpha itself.
+                let id = self.number();
+                let ids: Vec<usize> = layers[i..i + together].iter().map(|(l, stream)| {
+                    let j = self.number();
+                    let (black, place) = (self.canvas("black"), place(l));
+                    let _ = writeln!(self.g.filters, "{stream}split[c{j}][w{j}];\n{black}[cb{j}];\n{black}[ab{j}];");
+                    let _ = writeln!(self.g.filters, "[cb{j}][c{j}]{place}[colour{j}];");
+                    let _ = writeln!(self.g.filters, "[w{j}]lutrgb=r=255:g=255:b=255[white{j}];\n[ab{j}][white{j}]{place}[alpha{j}];");
+                    j
+                }).collect();
+                for part in ["colour", "alpha"] {
+                    let mut sum = format!("[{part}{}]", ids[0]);
+                    for j in &ids[1..] {
+                        let _ = writeln!(self.g.filters, "{sum}[{part}{j}]blend=all_mode=addition[{part}sum{j}];");
+                        sum = format!("[{part}sum{j}]");
+                    }
+                    let _ = writeln!(self.g.filters, "{sum}null[{part}all{id}];");
                 }
-                let _ = writeln!(g.filters, "{sum}null[{part}all{i}];");
+                let _ = writeln!(self.g.filters, "[alphaall{id}]negate[hole{id}];\n{base}[hole{id}]blend=all_mode=multiply[under{id}];");
+                let _ = writeln!(self.g.filters, "[under{id}][colourall{id}]blend=all_mode=addition{over};");
             }
-            let _ = writeln!(g.filters, "[alphaall{i}]negate[hole{i}];\n[base{base}][hole{i}]blend=all_mode=multiply[under{i}];");
-            let _ = writeln!(g.filters, "[under{i}][colourall{i}]blend=all_mode=addition[base{}];", base + 1);
+            base = over;
+            i += together;
         }
-        base += 1;
-        i += together;
+        base
     }
+}
+
+/// Whether this FFmpeg keeps track of how a picture's alpha is stored (8 and later).
+fn tags_alpha() -> bool {
+    static TAGS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TAGS.get_or_init(|| {
+        let mut c = ffmpeg();
+        c.args(["-f", "lavfi", "-i", "color=s=16x16,setparams=alpha_mode=premultiplied", "-frames:v", "1", "-f", "null", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    })
+}
+
+fn graph(plan: &Plan, facts: &[Facts], segment: &Segment) -> Result<Graph> {
+    let empty = Graph { inputs: Vec::new(), filters: String::new(), commands: Vec::new() };
+    let mut film = Film { plan, facts, n: segment.frames, g: empty, next: 0, inputs: 0 };
+    let layers = segment.layers.iter().map(|l| Ok((l, film.layer(l)?))).collect::<Result<Vec<_>>>()?;
+    let base = film.stack(&layers);
     let _ = write!(
-        g.filters,
-        "[base{base}]pad={}:{}:{}:{}:black,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p[v]",
+        film.g.filters,
+        "{base}pad={}:{}:{}:{}:black,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p[v]",
         plan.width, plan.height, plan.frame.x, plan.frame.y
     );
-    Ok(g)
+    Ok(film.g)
 }
 
 // ---- sound -----------------------------------------------------------------------------------------------------------
@@ -559,6 +727,7 @@ pub fn render(plan: &Plan, hardware: Option<Encoder>, dir: &Path, part: &Path, c
         if !known.contains_key(f.path.as_path()) { known.insert(&f.path, facts(&f.path)?); }
         all.push(known[f.path.as_path()].clone());
     }
+    for (i, cube) in plan.luts.iter().enumerate() { fs::write(dir.join(format!("lut{i}.cube")), cube).map_err(text)? }
     let sound = mix_sound(plan, &all, dir, cancel, progress)?;
 
     let webm = plan.format == "webm";
