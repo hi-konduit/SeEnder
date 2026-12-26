@@ -88,14 +88,15 @@ class Resources {
     return `r${this.n}`
   }
 
-  format(width: number, height: number, fps: Rational): string {
-    const frame = formatTime(frameDuration(fps))
+  /** `fps` is null for a still: Final Cut writes those with a format that has no rate. */
+  format(width: number, height: number, fps: Rational | null): string {
+    const frame = fps ? formatTime(frameDuration(fps)) : undefined
     const key = `${width}x${height} ${frame}`
     const hit = this.formats.get(key)
     if (hit) return hit
     const id = this.next()
     this.formats.set(key, id)
-    this.lines.push(`<format${attrs({ id, name: FORMAT_NAMES[key], frameDuration: frame, width, height })}/>`)
+    this.lines.push(`<format${attrs({ id, name: fps ? FORMAT_NAMES[key] : 'FFVideoFormatRateUndefined', frameDuration: frame, width, height })}/>`)
     return id
   }
 
@@ -127,7 +128,7 @@ export function exportProject(p: Project, src: (a: Asset) => string = defaultSrc
     assetRes.set(a.id, rid)
     const still = a.kind === 'image'
     const video = still || a.hasVideo
-    const format = video ? res.format(a.width ?? p.settings.width, a.height ?? p.settings.height, a.fps ?? fps) : undefined
+    const format = video ? res.format(a.width ?? p.settings.width, a.height ?? p.settings.height, still ? null : a.fps ?? fps) : undefined
     res.lines.push(el('asset', attrs({
       id: rid,
       name: a.name,
