@@ -159,6 +159,26 @@ export function setSpeeds(p: Project, id: Id, parts: { share: number; rate: numb
 export const speedRamp = (p: Project, id: Id, from: number, to: number, steps = 8): Project =>
   setSpeeds(p, id, Array.from({ length: steps }, (_, i) => ({ share: 1 / steps, rate: from * (to / from) ** (i / (steps - 1)) })))
 
+/** Make a clip another length by playing all of it slower or faster: ramps, holds and reverse keep their shape. */
+export function stretchClip(p: Project, id: Id, duration: number): Project {
+  const c = findPlaced(p, id)?.clip
+  if (!c || !canRetime(p, c)) return p
+  const total = assetFrames(p.assets[c.assetId!], p.settings.fps)
+  const rates = speedParts(c).map(s => Math.abs(s.rate)).filter(r => r > 1e-9)
+  let k = Math.max(1, Math.round(duration)) / c.duration
+  if (rates.length) k = Math.max(Math.max(...rates) / MAX_RATE, Math.min(k, Math.min(...rates) / MIN_RATE))
+  let length = Math.max(1, Math.round(c.duration * k))
+  k = length / c.duration
+  if (length === c.duration) return p
+  const points = (c.retime?.points ?? [{ at: 0, source: 0 }, { at: total, source: total }]).map(x => ({ at: x.at * k, source: x.source }))
+  const start = Math.round(c.start * k)
+  length = Math.max(1, Math.min(length, Math.floor(points.at(-1)!.at + 1e-6) - start))
+  // Back at 100 % all the way through: an ordinary clip again.
+  if (points.every((x, i) => !i || Math.abs((x.source - points[i - 1].source) / (x.at - points[i - 1].at) - 1) < 1e-6))
+    return retimed(p, id, undefined, Math.round(points[0].source + start - points[0].at), length)
+  return retimed(p, id, { points, keepPitch: c.retime?.keepPitch ?? true }, start, length)
+}
+
 /** Hold the picture at `frame` (from the clip's first) for a number of frames; the rest of the clip plays on after it. */
 export function holdFrame(p: Project, id: Id, frame: number, length: number): Project {
   const c = findPlaced(p, id)?.clip
