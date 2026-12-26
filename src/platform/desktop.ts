@@ -3,7 +3,9 @@ import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import type { ExportResult, Platform } from '../core/contracts'
 import type { Asset, Id, Project, Rational } from '../core/types'
 import { drawLayer } from '../media/compositor'
+import { watchGate } from '../media/gate'
 import { layersAt } from '../media/layers'
+import { needsLight } from './needs-light'
 import { missingMessage, renderPlan, type RenderPlan } from './render-plan'
 import { unusedMedia } from './unused-media'
 
@@ -83,16 +85,27 @@ async function write(path: string, data: Blob) {
     await invoke('write_chunk', new Uint8Array(await data.slice(at, at + CHUNK).arrayBuffer()), { headers: { path: encodeURIComponent(path) } })
 }
 
-const opened = new Map<Id, Promise<MediaFile | null>>()
+// By id and path: the same asset is read from another file when a light copy stands in for it.
+const opened = new Map<string, Promise<MediaFile | null>>()
+const keyOf = (asset: Asset) => `${asset.id}\n${asset.path}`
 function find(asset: Asset) {
-  let f = opened.get(asset.id)
+  const key = keyOf(asset)
+  let f = opened.get(key)
   if (!f) {
     f = asset.path ? invoke<MediaFile | null>('open_media', { path: asset.path }) : Promise.resolve(null)
-    opened.set(asset.id, f)
-    f.then(r => { if (!r) opened.delete(asset.id) }, () => opened.delete(asset.id))
+    opened.set(key, f)
+    f.then(r => { if (!r) opened.delete(key) }, () => opened.delete(key))
   }
   return f
 }
+
+/** Look on the disk again: the file may have gone since it was opened. */
+export async function stillThere(asset: Asset): Promise<boolean> {
+  opened.delete(keyOf(asset))
+  return !!(await find(asset))
+}
+
+export const lightFile = (id: Id) => invoke<{ path: string; size: number } | null>('proxy_open', { id })
 
 /** A title as the viewer draws it, on a see-through picture of the film's frame. */
 async function titlePicture(p: Project, plan: RenderPlan, clipId: Id): Promise<Blob> {
@@ -112,9 +125,34 @@ async function titlePicture(p: Project, plan: RenderPlan, clipId: Id): Promise<B
 
 export const desktop: Platform = {
   kind: 'desktop',
-  openProxy: async () => null,
-  storeProxy: async () => {},
-  makeProxy: async () => false,
+  async openProxy(asset) {
+    const f = await lightFile(asset.id)
+    return f && new DiskBlob(convertFileSrc(f.path), 0, f.size)
+  },
+  async storeProxy(asset, data) {
+    await write(await invoke<string>('proxy_begin', { id: asset.id }), data)
+    await invoke('proxy_stored', { id: asset.id })
+  },
+  async makeProxy(asset, progress, signal) {
+    const f = await find(asset)
+    if (!f || !(await needsLight(asset, new DiskBlob(convertFileSrc(f.path), 0, f.size)))) return false
+    signal.throwIfAborted()
+    const id = asset.id
+    const steps = new Channel<number>()
+    steps.onmessage = fraction => progress(fraction)
+    const cancel = () => void invoke('proxy_cancel', { id })
+    signal.addEventListener('abort', cancel)
+    const unwatch = watchGate(paused => void invoke('proxy_pause', { paused }))
+    try {
+      return await invoke<boolean>('proxy_make', { id, source: f.path, progress: steps })
+    } catch (e) {
+      signal.throwIfAborted()
+      throw e instanceof Error ? e : new Error(String(e))
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      unwatch()
+    }
+  },
   pickMedia: async () => (await invoke<MediaFile[]>('pick_media')).map(f => assetFrom(f)),
   async addFiles(files) {
     const out: Asset[] = []
@@ -146,8 +184,7 @@ export const desktop: Platform = {
     const gone: string[] = []
     // Opening them again also lets the render read them after a restart.
     for (const f of plan.files) {
-      opened.delete(f.assetId)
-      if (!(await find(p.assets[f.assetId]))) gone.push(f.name)
+      if (!(await stillThere(p.assets[f.assetId]))) gone.push(f.name)
     }
     if (gone.length) throw new Error(missingMessage(gone))
 

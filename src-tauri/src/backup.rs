@@ -401,7 +401,8 @@ impl Engine {
                     // Theirs is being replaced by choice: kept first.
                     if p.replace.as_ref() == Some(&theirs) { self.keep(rc, id, json)?; }
                 }
-                rc.write(self.remote(), &format!("{id}/{}.fcpxml", safe_name(&p.name)), &p.xml)?;
+                // Empty: the XML exporter could not describe this project. The project itself still goes up.
+                if !p.xml.is_empty() { rc.write(self.remote(), &format!("{id}/{}.fcpxml", safe_name(&p.name)), &p.xml)?; }
                 rc.write(self.remote(), &format!("{id}/project.json"), &p.json)?;
                 step.done += 2;
                 outcome.uploaded += 2;

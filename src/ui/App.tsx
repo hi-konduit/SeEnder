@@ -1,5 +1,7 @@
 import { useEffect } from 'react'
+import { startBackup } from '../backup/state'
 import { Viewer } from '../media'
+import { hold } from '../media/gate'
 import { EvalBar } from '../retention'
 import { Timeline } from '../timeline'
 import { importFiles, startApp } from './actions'
@@ -18,6 +20,9 @@ import './touch.css'
 export function App() {
   useEffect(() => {
     startAutosave()
+    startBackup()
+    // A preview playing in the browser holds back the background work too.
+    useUi.subscribe(s => hold('preview', !!s.preview))
     void startApp()
     const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
     const over = (e: DragEvent) => {
