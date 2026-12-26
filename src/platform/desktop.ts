@@ -5,6 +5,7 @@ import type { Asset, Id, Project, Rational } from '../core/types'
 import { drawLayer } from '../media/compositor'
 import { layersAt } from '../media/layers'
 import { missingMessage, renderPlan, type RenderPlan } from './render-plan'
+import { unusedMedia } from './unused-media'
 
 interface Stream {
   codec_type: string; codec_name: string; width?: number; height?: number; avg_frame_rate?: string; duration?: string
@@ -178,5 +179,17 @@ export const desktop: Platform = {
   async loadProject(id) {
     const json = await invoke<string | null>('load_project', { id })
     return json ? (JSON.parse(json) as Project) : null
+  },
+  async deleteProject(id, removed = []) {
+    let gone: Asset[] = removed
+    let kept: Project[] | null = []
+    for (const saved of await desktop.listProjects()) {
+      const p = await desktop.loadProject(saved.id).catch(() => null)
+      if (saved.id === id) gone = [...Object.values(p?.assets ?? {}), ...removed]
+      // A project that cannot be read might use anything, so then every media copy stays.
+      else if (p) kept?.push(p)
+      else kept = null
+    }
+    await invoke('delete_project', { id, media: kept ? unusedMedia(gone, kept) : [] })
   },
 }

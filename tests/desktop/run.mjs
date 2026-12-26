@@ -5,7 +5,7 @@
  * The system's file windows cannot be driven, so the test answers for them.
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { start } from './driver.mjs'
 
@@ -136,6 +136,18 @@ try {
   await until('the project after a restart', `return window.editor.getState().project.storyline.length === ${media.filter(f => !isSound(f)).length}`)
   await until('its picture', bright)
   check('after a restart the project and its media are back', true)
+
+  // Deleting a project takes its file away and leaves the user's own media alone.
+  const saved = () => readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).filter(f => /projects\/.+\.json$/.test(f))
+  const [id, name] = await app.run(`const p = window.editor.getState().project; return [p.id, p.name]`)
+  const before = saved()
+  await app.run(`[...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Projects').click()`)
+  await until('the project list', `return !!document.querySelector('[aria-label="Delete ${name}"]')`)
+  await click(`Delete ${name}`)
+  await click('Delete')
+  await until('another project', `return window.editor.getState().project.id !== '${id}'`)
+  await wait(500)
+  check('a deleted project is gone and the media files stay', before.some(f => f.includes(id)) && !saved().some(f => f.includes(id)) && media.every(f => existsSync(f)))
 } catch (e) {
   check('ran to the end', false, e.message)
   await app.shot(path.join(out, 'desktop-failed.png')).catch(() => {})

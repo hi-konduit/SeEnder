@@ -3,8 +3,9 @@ import type { Platform } from '../core/contracts'
 import { newId } from '../core/ops'
 import type { Asset, Id, Project } from '../core/types'
 import { database } from '../media/idb'
-import { createFile, readFile } from '../media/opfs'
+import { createFile, readFile, removeFile } from '../media/opfs'
 import { probe } from '../media/probe'
+import { unusedMedia } from './unused-media'
 
 const MEDIA = 'media'
 const ACCEPT = 'video/*,audio/*,image/*,.mkv,.mov,.mp4,.m4v,.webm,.wav,.mp3,.m4a,.aac,.ogg,.flac'
@@ -110,4 +111,14 @@ export const web: Platform = {
     return all.map(({ id, name, saved }) => ({ id, name, saved })).sort((a, b) => b.saved - a.saved)
   },
   loadProject: async id => (await projects.get<Saved>(id))?.project ?? null,
+  async deleteProject(id, removed = []) {
+    const all = await projects.all<Saved>()
+    const gone = [...Object.values(all.find(s => s.id === id)?.project.assets ?? {}), ...removed]
+    await projects.remove(id)
+    for (const asset of unusedMedia(gone, all.filter(s => s.id !== id).map(s => s.project))) {
+      await removeFile(MEDIA, asset)
+      const url = urls.get(asset)
+      if (url) { URL.revokeObjectURL(url); urls.delete(asset) }
+    }
+  },
 }

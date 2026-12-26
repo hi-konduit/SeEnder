@@ -118,6 +118,19 @@ pub fn store_project(app: AppHandle, id: String, json: String) -> Result<()> {
     fs::rename(part, path).map_err(text)
 }
 
+/// Remove a project, and the copies of dropped files named in `media`. Files the user picked are never touched.
+#[tauri::command(async)]
+pub fn delete_project(app: AppHandle, id: String, media: Vec<String>) -> Result<()> {
+    let path = folder(&app, "projects")?.join(format!("{}.json", plain(&id)?));
+    if path.is_file() { fs::remove_file(path).map_err(text)? }
+    let copies = folder(&app, "media")?;
+    for asset in media.iter().filter_map(|m| plain(m).ok()) {
+        let dir = copies.join(asset);
+        if dir.is_dir() { fs::remove_dir_all(dir).map_err(text)? }
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct Saved { id: String, name: String, saved: u128 }
 

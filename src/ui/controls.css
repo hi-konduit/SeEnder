@@ -20,11 +20,9 @@ select.field { appearance: none; -webkit-appearance: none; padding: 0 20px 0 6px
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 /* Labels that only the wide layout shows. */
-.short { display: none; }
 .narrow-only { display: none; }
 @media (max-width: 999px) {
   .lbl { display: none; }
-  .short { display: inline; }
   .narrow-only { display: inline-grid; }
 }
 .grow { flex: 1; min-width: 0; }

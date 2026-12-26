@@ -1,16 +1,20 @@
 .toolbar { background: var(--panel); display: flex; align-items: center; gap: 6px; height: 40px; min-width: 0; padding: 0 8px; }
 .tb-group { display: flex; align-items: center; gap: 2px; }
 .tb-right { margin-left: auto; }
-.project-name { width: 220px; height: 24px; flex: 0 1 220px; min-width: 60px; text-align: center; font-weight: 600; background: transparent; border: 1px solid transparent; border-radius: 4px; outline: none; user-select: text; }
-.project-name:hover { border-color: var(--edge); }
+.project-name { width: 220px; height: 24px; flex: 0 1 220px; min-width: 60px; text-align: center; font-weight: 600; background: transparent; border: 1px solid var(--edge); border-radius: 4px; outline: none; user-select: text; text-overflow: ellipsis; cursor: text; }
+.project-name:hover { border-color: var(--dim); }
 .project-name:focus { background: var(--field); border-color: var(--accent); }
 .save-state { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 180px; }
 .save-state.error-text { color: var(--blunder); }
 .projects { position: relative; }
-.menu { position: absolute; top: 28px; left: 0; z-index: 50; width: 300px; padding: 4px; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 6px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); display: flex; flex-direction: column; }
+.menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 70; width: 340px; max-height: 70vh; overflow: auto; padding: 4px; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 6px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); display: flex; flex-direction: column; }
 .menu-title { padding: 4px 8px; color: var(--dim); font-size: 11px; }
 .menu-empty { padding: 4px 8px; }
-.menu-row { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; background: transparent; border: 0; border-radius: 3px; color: var(--text); text-align: left; cursor: default; }
+.menu-line { display: flex; flex: none; align-items: center; gap: 4px; }
+.menu-ask { padding: 4px 8px; white-space: normal; overflow-wrap: anywhere; }
+.menu-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.danger { border-color: var(--blunder); color: var(--blunder); }
+.menu-row { flex: 1; min-width: 0; align-items: center; display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; background: transparent; border: 0; border-radius: 3px; color: var(--text); text-align: left; cursor: default; }
 .menu-row:hover { background: var(--accent); color: #fff; }
 .menu-row:hover .dim { color: #fff; }
 .menu-new { display: flex; gap: 6px; margin-top: 4px; padding: 6px 4px 2px; border-top: 1px solid var(--edge); }
@@ -29,4 +33,5 @@
   .toolbar { flex-wrap: wrap; height: auto; row-gap: 4px; padding: 4px; }
   .project-name { order: 10; flex: 1 1 140px; min-width: 0; }
   .save-state { order: 11; flex: 0 1 auto; max-width: none; text-align: right; }
+  .menu { position: fixed; top: auto; left: 8px; right: 8px; width: auto; }
 }
