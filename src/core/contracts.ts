@@ -46,6 +46,12 @@ export interface Platform {
   loadProject(id: Id): Promise<Project | null>
   /** Remove a project and the media copies no other project uses. `removed`: media taken out of it earlier. */
   deleteProject(id: Id, removed?: Asset[]): Promise<void>
+  /** A light 720p copy of a video, on this computer. Null when there is none yet. */
+  openProxy(asset: Asset): Promise<Blob | null>
+  /** Keep a finished light copy, for example one that came from a room. */
+  storeProxy(asset: Asset, data: Blob): Promise<void>
+  /** Make the light copy. Resolves false when the file needs none (already small, no picture) or is missing. */
+  makeProxy(asset: Asset, progress: Progress, signal: AbortSignal): Promise<boolean>
   /** Desktop only: render with FFmpeg and the graphics card. */
   exportNative?(p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult>
 }

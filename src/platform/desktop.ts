@@ -112,6 +112,9 @@ async function titlePicture(p: Project, plan: RenderPlan, clipId: Id): Promise<B
 
 export const desktop: Platform = {
   kind: 'desktop',
+  openProxy: async () => null,
+  storeProxy: async () => {},
+  makeProxy: async () => false,
   pickMedia: async () => (await invoke<MediaFile[]>('pick_media')).map(f => assetFrom(f)),
   async addFiles(files) {
     const out: Asset[] = []

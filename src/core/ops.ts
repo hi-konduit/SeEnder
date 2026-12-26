@@ -2,11 +2,14 @@
  * Every edit is a pure function: (project, ...) => new project. An edit that cannot be done returns the same object,
  * so the store can skip it in the undo list.
  */
+import { shiftKeys } from './animate'
+import { assetFrames, localFrames } from './retime'
 import { toFrames } from './time'
 import type { Asset, Clip, ConnectedClip, Id, PlacedClip, Project, Rational, StoryItem, TitleStyle } from './types'
 
 export const newId = (): Id => crypto.randomUUID()
 export const DEFAULT_STILL_SECONDS = 4
+export { assetFrames } from './retime'
 
 export function createProject(name = 'Untitled', fps: Rational = { num: 30, den: 1 }, width = 1920, height = 1080): Project {
   return { version: 1, id: newId(), name, settings: { width, height, fps, sampleRate: 48000 }, assets: {}, storyline: [], markers: [] }
@@ -16,11 +19,6 @@ const base = (): Omit<Clip, 'kind' | 'name' | 'duration'> => ({
   id: newId(), start: 0, enabled: true, use: 'all', volumeDb: 0, fadeIn: 0, fadeOut: 0, opacity: 1,
   transform: { x: 0, y: 0, scale: 1, rotation: 0 },
 })
-
-/** Frames of source an asset has; Infinity for images. */
-export function assetFrames(asset: Asset, fps: Rational): number {
-  return asset.kind === 'image' ? Infinity : Math.max(1, Math.floor(asset.seconds * (fps.num / fps.den) + 1e-6))
-}
 
 export function clipFromAsset(p: Project, asset: Asset, start = 0, duration?: number): Clip {
   const { fps } = p.settings
@@ -40,12 +38,12 @@ export function gapItem(duration: number): StoryItem {
   return { ...base(), kind: 'gap', name: 'Gap', duration, connected: [] }
 }
 
-const asStory = (c: Clip): StoryItem => {
+export const asStory = (c: Clip): StoryItem => {
   const { lane: _l, offset: _o, ...clip } = c as ConnectedClip
   return { ...clip, connected: (c as StoryItem).connected ?? [] }
 }
 
-const asConnected = (c: Clip, lane: number, offset: number): ConnectedClip => {
+export const asConnected = (c: Clip, lane: number, offset: number): ConnectedClip => {
   const { connected: _c, transition: _t, ...clip } = c as StoryItem
   return { ...clip, lane, offset }
 }
@@ -76,7 +74,7 @@ export const projectDuration = (p: Project) => placeAll(p).reduce((n, c) => Math
 
 /** Where the picture ends. Sound, and gaps left to hang it on, can go on after it: that part of the film is black. */
 export const pictureEnd = (p: Project) => placeAll(p).reduce((n, { at, clip: c }) =>
-  c.enabled && c.use !== 'audio' && (c.kind === 'title' || (c.kind === 'media' && (!c.assetId || p.assets[c.assetId]?.hasVideo !== false)))
+  c.enabled && c.use !== 'audio' && (c.kind === 'title' || c.kind === 'compound' || (c.kind === 'media' && (!c.assetId || p.assets[c.assetId]?.hasVideo !== false)))
     ? Math.max(n, at + c.duration) : n, 0)
 
 /** Cut off everything after a frame. */
@@ -125,7 +123,7 @@ export function freeLane(p: Project, at: number, duration: number, below: boolea
 
 // ---------------------------------------------------------------- writing
 
-const withStory = (p: Project, storyline: StoryItem[]): Project => ({ ...p, storyline: dropBadTransitions(storyline) })
+export const withStory = (p: Project, storyline: StoryItem[]): Project => ({ ...p, storyline: dropBadTransitions(storyline) })
 
 /** A dissolve cannot sit next to a gap, at the end, or be longer than either clip. */
 function dropBadTransitions(items: StoryItem[]): StoryItem[] {
@@ -224,10 +222,12 @@ export function blade(p: Project, frame: number, id?: Id): Project {
 }
 
 function halves<T extends Clip>(c: T, cut: number): [T, T] {
-  return [{ ...c, duration: cut, fadeOut: 0 }, { ...c, id: newId(), start: hasSource(c) ? c.start + cut : c.start, duration: c.duration - cut, fadeIn: 0 }]
+  return [{ ...c, duration: cut, fadeOut: 0 }, { ...laterStart(c, cut), id: newId(), duration: c.duration - cut, fadeIn: 0 }]
 }
 
-const hasSource = (c: Clip) => c.kind === 'media'
+/** The clip starting `by` frames later in its own time. A title has no source to move along, so its keyframes move back. */
+const laterStart = <T extends Clip>(c: T, by: number): T =>
+  c.kind === 'media' || c.kind === 'compound' ? { ...c, start: c.start + by } : shiftKeys(c, -by)
 
 /** Ripple delete: the storyline closes up. Clips hanging on a deleted item go with it unless `keepConnected`. */
 export function deleteClips(p: Project, ids: Id[], keepConnected = false): Project {
@@ -266,8 +266,7 @@ export function trimClip(p: Project, id: Id, edge: 'start' | 'end', delta: numbe
   const placed = findPlaced(p, id)
   if (!placed || !delta) return p
   const c = placed.clip
-  const asset = c.assetId ? p.assets[c.assetId] : undefined
-  const total = asset ? assetFrames(asset, p.settings.fps) : Infinity
+  const total = localFrames(p, c)
   if (edge === 'end') delta = Math.max(1 - c.duration, Math.min(delta, total - c.start - c.duration))
   else {
     delta = Math.min(delta, c.duration - 1)
@@ -278,7 +277,7 @@ export function trimClip(p: Project, id: Id, edge: 'start' | 'end', delta: numbe
   const limited = total !== Infinity
   const cut = <T extends Clip>(x: T): T => edge === 'end'
     ? { ...x, duration: x.duration + delta }
-    : { ...x, start: limited ? x.start + delta : x.start, duration: x.duration - delta }
+    : { ...(limited ? { ...x, start: x.start + delta } : shiftKeys(x, -delta)), duration: x.duration - delta }
 
   if (placed.lane === 0) {
     const q = withStory(p, p.storyline.map(i => i.id !== id ? i : {
@@ -338,9 +337,9 @@ export function setTransition(p: Project, id: Id, duration: number): Project {
   }
   if (!b || a.kind === 'gap' || b.kind === 'gap') return p
   const spare = (c: Clip, side: 'before' | 'after') => {
-    const asset = c.assetId ? p.assets[c.assetId] : undefined
-    if (!asset || asset.kind === 'image') return Infinity
-    return side === 'before' ? c.start : assetFrames(asset, p.settings.fps) - c.start - c.duration
+    const total = localFrames(p, c)
+    if (total === Infinity) return Infinity
+    return side === 'before' ? c.start : total - c.start - c.duration
   }
   const half = Math.floor(Math.min(duration / 2, spare(a, 'after'), spare(b, 'before'), a.duration / 2, b.duration / 2))
   if (half < 1) return p
@@ -355,10 +354,7 @@ export function addDissolve(p: Project, id: Id, duration: number): { project: Pr
   // A third of the shorter clip on each side at most, so a dissolve never eats a short clip.
   const half = Math.floor(Math.min(duration / 2, a.duration / 3, b.duration / 3))
   if (half < 1) return { project: p, trimmed: false }
-  const total = (c: Clip) => {
-    const asset = c.assetId ? p.assets[c.assetId] : undefined
-    return asset && asset.kind !== 'image' ? assetFrames(asset, p.settings.fps) : Infinity
-  }
+  const total = (c: Clip) => localFrames(p, c)
   const after = half - (total(a) - a.start - a.duration)
   const before = total(b) === Infinity ? 0 : half - b.start
   let q = p
@@ -367,7 +363,8 @@ export function addDissolve(p: Project, id: Id, duration: number): { project: Pr
   return { project: setTransition(q, id, half * 2), trimmed: q !== p }
 }
 
-const refit = (p: Project, id: Id, duration: number): Project => {
+/** After an edit left less spare source: the longest dissolve that still fits, or none. */
+export const refit = (p: Project, id: Id, duration: number): Project => {
   const q = setTransition(p, id, duration)
   // Unchanged means there is no room at all.
   return q === p ? setTransition(p, id, 0) : q

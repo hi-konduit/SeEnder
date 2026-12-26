@@ -75,6 +75,9 @@ function download(name: string, data: Blob) {
 
 export const web: Platform = {
   kind: 'web',
+  openProxy: async () => null,
+  storeProxy: async () => {},
+  makeProxy: async () => false,
   pickMedia: async () => addFiles(await chooseFiles()),
   addFiles,
   open,
