@@ -511,7 +511,7 @@ export function Timeline() {
 
   return (
     <section className={`timeline tool-${tool}${preview ? ' previewing' : ''}${preview?.trim ? ' trimming' : ''}`}>
-      <Header onZoom={zoomTo} onFit={fit} />
+      <Header onZoom={zoomTo} onFit={fit} notice={setNotice} />
       <div className="tl-body" ref={body}>
         <canvas ref={ruler} className="tl-ruler" style={{ height: RULER_H }} data-testid="ruler"
           onPointerDown={startSeek}

@@ -3,6 +3,7 @@ import * as ops from '../core/ops'
 import { useEditor, type Tool } from '../core/store'
 import { timecode } from '../core/time'
 import { sliderToZoom, zoomToSlider } from './math'
+import { isMac, toggleDissolve } from './shortcuts'
 
 const TOOLS: { tool: Tool; key: string; name: string; icon: string }[] = [
   { tool: 'select', key: 'A', name: 'Select', icon: 'M4 2l8 8H8.5l2 4-2 1-2-4L4 13.5z' },
@@ -21,7 +22,7 @@ function Times() {
   return <div className="tl-times"><b data-testid="timecode">{timecode(playhead, fps)}</b><span> / {timecode(total, fps)}</span></div>
 }
 
-export function Header({ onZoom, onFit }: { onZoom: (ppf: number) => void; onFit: () => void }) {
+export function Header({ onZoom, onFit, notice }: { onZoom: (ppf: number) => void; onFit: () => void; notice: (text: string) => void }) {
   const tool = useEditor(s => s.tool)
   const snapping = useEditor(s => s.snapping)
   const ppf = useEditor(s => s.pxPerFrame)
@@ -37,6 +38,10 @@ export function Header({ onZoom, onFit }: { onZoom: (ppf: number) => void; onFit
       <button className={snapping ? 'on' : ''} title="Snapping (N)" aria-label="Snapping" aria-pressed={snapping}
         onClick={e => { useEditor.getState().toggleSnapping(); e.currentTarget.blur() }}>
         <Icon d="M7.25 1h1.500v14h-1.500zM1 4l4.500 4L1 12zM15 4v8l-4.500-4z" />
+      </button>
+      <button title={`Cross dissolve (${isMac ? 'Option' : 'Alt'}+T)`} aria-label="Cross dissolve"
+        onClick={e => { toggleDissolve(notice); e.currentTarget.blur() }}>
+        <Icon d="M1 3l7 5-7 5zM15 3v10L8 8z" />
       </button>
       <span className="tl-rate">{rate && rate !== 1 ? `${rate}×` : ''}</span>
       <Times />

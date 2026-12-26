@@ -25,6 +25,16 @@ const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' ||
     (t instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button'].includes(t.type)))
 
+/** Adds a one-second dissolve after each selected storyline clip, or takes them away when all have one. */
+export function toggleDissolve(notice: (text: string) => void) {
+  const s = useEditor.getState()
+  const chosen = s.project.storyline.filter(i => s.selection.includes(i.id))
+  if (!chosen.length) return notice('Select a storyline clip to add a cross dissolve after it')
+  const length = chosen.every(i => i.transition) ? 0 : Math.round(fpsOf(s.project.settings.fps))
+  s.edit(p => chosen.reduce((q, i) => ops.setTransition(q, i.id, length), p))
+  if (useEditor.getState().project === s.project) notice('Not enough spare media for a cross dissolve')
+}
+
 /** Returns false for a key that is not ours, so the browser keeps it. */
 export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
   const s = useEditor.getState()
@@ -44,6 +54,8 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
 
   if (e.altKey) {
     if (key === 'v' && !mod) { pasteAt(true); return true }
+    // Browsers keep Cmd+T for a new tab.
+    if (key === 't' && !mod) { toggleDissolve(cmd.notice); return true }
     return false
   }
 
@@ -61,15 +73,7 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
         return true
       }
       case 'v': pasteAt(false); return true
-      case 't': {
-        const chosen = s.project.storyline.filter(i => s.selection.includes(i.id))
-        if (!chosen.length) { cmd.notice('Select a storyline clip to add a cross dissolve after it'); return true }
-        const remove = chosen.every(i => i.transition)
-        const length = remove ? 0 : Math.round(fpsOf(s.project.settings.fps))
-        s.edit(p => chosen.reduce((q, i) => ops.setTransition(q, i.id, length), p))
-        if (useEditor.getState().project === s.project) cmd.notice('Not enough spare media for a cross dissolve')
-        return true
-      }
+      case 't': toggleDissolve(cmd.notice); return true
       default: return false
     }
   }

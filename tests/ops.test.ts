@@ -96,6 +96,13 @@ describe('connected clips', () => {
 })
 
 describe('dissolves', () => {
+  it('shrink or go when a trim uses up the spare source', () => {
+    const { p, ids } = film()
+    const q = ops.setTransition(p, ids[0], 60)
+    expect(ops.trimClip(q, ids[1], 'start', -20).storyline[0].transition!.duration).toBe(20)
+    expect(ops.trimClip(q, ids[1], 'start', -30).storyline[0].transition).toBeUndefined()
+    expect(ops.trimClip(q, ids[1], 'end', 5).storyline[0].transition!.duration).toBe(60)
+  })
   it('need spare source, and go away when a neighbour does', () => {
     const { p, ids } = film()
     const q = ops.setTransition(p, ids[0], 200)

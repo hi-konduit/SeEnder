@@ -260,10 +260,13 @@ export function trimClip(p: Project, id: Id, edge: 'start' | 'end', delta: numbe
     : { ...x, start: limited ? x.start + delta : x.start, duration: x.duration - delta }
 
   if (placed.lane === 0) {
-    return withStory(p, p.storyline.map(i => i.id !== id ? i : {
+    const q = withStory(p, p.storyline.map(i => i.id !== id ? i : {
       ...cut(i),
       connected: edge === 'start' ? i.connected.map(k => ({ ...k, offset: Math.max(0, k.offset - delta) })) : i.connected,
     }))
+    // A longer clip leaves less spare source for the dissolves beside it.
+    const k = q.storyline.findIndex(i => i.id === id)
+    return [q.storyline[k - 1], q.storyline[k]].reduce((r, i) => (i?.transition ? refit(r, i.id, i.transition.duration) : r), q)
   }
   const at = edge === 'start' ? placed.at + delta : placed.at
   return connectClip(deleteClips(p, [id]), cut(c), at, placed.lane)
@@ -321,6 +324,12 @@ export function setTransition(p: Project, id: Id, duration: number): Project {
   const half = Math.floor(Math.min(duration / 2, spare(a, 'after'), spare(b, 'before'), a.duration / 2, b.duration / 2))
   if (half < 1) return p
   return withStory(p, p.storyline.map(x => x.id === id ? { ...x, transition: { kind: 'cross-dissolve', duration: half * 2 } } : x))
+}
+
+const refit = (p: Project, id: Id, duration: number): Project => {
+  const q = setTransition(p, id, duration)
+  // Unchanged means there is no room at all.
+  return q === p ? setTransition(p, id, 0) : q
 }
 
 export function addMarker(p: Project, frame: number, name = 'Marker'): Project {
