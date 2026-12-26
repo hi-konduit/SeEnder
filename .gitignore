@@ -1,0 +1,9 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+.env*
+*.log
+proof/
+# Apple's DTD is Apple's copyright: fetched for tests, never shipped
+tests/fixtures/*.dtd

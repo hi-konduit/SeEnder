@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest'
+import * as ops from '../src/core/ops'
+import type { Asset, Project } from '../src/core/types'
+
+const asset = (id: string, seconds: number, kind: Asset['kind'] = 'video'): Asset =>
+  ({ id, kind, name: `${id}.mp4`, seconds, hasVideo: kind !== 'audio', hasAudio: kind !== 'image', size: 1 })
+
+/** a(100) b(60) c(90) at 30 fps, sources of 10 s, starting at source frame 30. */
+function film(): { p: Project; ids: string[] } {
+  let p = ops.createProject('t')
+  for (const n of ['a', 'b', 'c', 'x']) p = ops.addAsset(p, asset(n, 10))
+  p = ops.addAsset(p, asset('m', 10, 'audio'))
+  const clips = [['a', 100], ['b', 60], ['c', 90]].map(([n, d]) => ops.clipFromAsset(p, p.assets[n], 30, d as number))
+  p = ops.appendClips(p, clips)
+  return { p, ids: clips.map(c => c.id) }
+}
+const row = (p: Project) => p.storyline.map(i => [i.kind === 'gap' ? 'gap' : i.assetId, i.start, i.duration])
+
+describe('magnetic storyline', () => {
+  it('inserts, and everything after it moves', () => {
+    const { p } = film()
+    const q = ops.insertClips(p, [ops.clipFromAsset(p, p.assets.x, 0, 20)], 100)
+    expect(row(q)).toEqual([['a', 30, 100], ['x', 0, 20], ['b', 30, 60], ['c', 30, 90]])
+  })
+  it('splits a clip when inserting inside it', () => {
+    const { p } = film()
+    expect(row(ops.insertClips(p, [ops.clipFromAsset(p, p.assets.x, 0, 20)], 40)).slice(0, 3)).toEqual([['a', 30, 40], ['x', 0, 20], ['a', 70, 60]])
+  })
+  it('blades without losing a frame', () => {
+    const { p } = film()
+    const q = ops.blade(p, 130)
+    expect(row(q)).toEqual([['a', 30, 100], ['b', 30, 30], ['b', 60, 30], ['c', 30, 90]])
+    expect(ops.blade(p, 100)).toBe(p)
+  })
+  it('ripple deletes and lifts', () => {
+    const { p, ids } = film()
+    expect(row(ops.deleteClips(p, [ids[1]]))).toEqual([['a', 30, 100], ['c', 30, 90]])
+    expect(row(ops.replaceWithGap(p, [ids[1]]))).toEqual([['a', 30, 100], ['gap', 0, 60], ['c', 30, 90]])
+  })
+  it('trims only as far as the source goes', () => {
+    const { p, ids } = film()
+    expect(row(ops.trimClip(p, ids[0], 'start', -999))[0]).toEqual(['a', 0, 130])
+    expect(row(ops.trimClip(p, ids[0], 'end', 999))[0]).toEqual(['a', 30, 270])
+    expect(row(ops.trimClip(p, ids[0], 'end', -999))[0]).toEqual(['a', 30, 1])
+  })
+  it('reorders', () => {
+    const { p, ids } = film()
+    expect(row(ops.moveToStoryline(p, ids[0], 3)).map(r => r[0])).toEqual(['b', 'c', 'a'])
+    expect(row(ops.moveToStoryline(p, ids[2], 0)).map(r => r[0])).toEqual(['c', 'a', 'b'])
+  })
+})
+
+describe('connected clips', () => {
+  const music = (p: Project, d = 50) => ops.clipFromAsset(p, p.assets.m, 0, d)
+  it('hang on the clip under them and travel with it', () => {
+    const { p, ids } = film()
+    const m = music(p)
+    const q = ops.connectClip(p, m, 110)
+    expect(ops.findPlaced(q, m.id)).toMatchObject({ at: 110, lane: -1, hostId: ids[1] })
+    expect(ops.findPlaced(ops.moveToStoryline(q, ids[1], 0), m.id)!.at).toBe(10)
+    expect(ops.findPlaced(ops.trimClip(q, ids[1], 'start', 5), m.id)!.at).toBe(105)
+  })
+  it('take the next lane when one is taken', () => {
+    const { p } = film()
+    const a = music(p), b = music(p)
+    expect(ops.findPlaced(ops.connectClip(ops.connectClip(p, a, 10), b, 20), b.id)!.lane).toBe(-2)
+  })
+  it('go to the right half of a bladed clip', () => {
+    const { p } = film()
+    const m = music(p)
+    const q = ops.blade(ops.connectClip(p, m, 50), 30)
+    expect(q.storyline[1].connected[0]).toMatchObject({ id: m.id, offset: 20 })
+    expect(ops.findPlaced(q, m.id)!.at).toBe(50)
+  })
+  it('blade and move on their own', () => {
+    const { p, ids } = film()
+    const m = music(p)
+    const q = ops.blade(ops.connectClip(p, m, 10), 30, m.id)
+    expect(ops.placeAll(q).filter(c => c.lane === -1).map(c => [c.at, c.clip.start, c.clip.duration])).toEqual([[10, 0, 20], [30, 20, 30]])
+    const lifted = ops.moveToLane(p, ids[1], 20, 1)
+    expect(row(lifted).map(r => r[0])).toEqual(['a', 'c'])
+    expect(ops.findPlaced(lifted, ids[1])).toMatchObject({ at: 20, lane: 1 })
+  })
+  it('get a gap to hang on past the end', () => {
+    const { p } = film()
+    const q = ops.connectClip(p, music(p), 300)
+    expect(row(q).at(-1)).toEqual(['gap', 0, 100])
+    expect(ops.projectDuration(q)).toBe(350)
+  })
+})
+
+describe('dissolves', () => {
+  it('need spare source, and go away when a neighbour does', () => {
+    const { p, ids } = film()
+    const q = ops.setTransition(p, ids[0], 200)
+    expect(q.storyline[0].transition!.duration).toBe(60)
+    expect(ops.deleteClips(q, [ids[1], ids[2]]).storyline[0].transition).toBeUndefined()
+  })
+})
