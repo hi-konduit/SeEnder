@@ -9,7 +9,8 @@
 .icon-btn:disabled { opacity: 0.35; }
 .field { height: 22px; min-width: 0; padding: 0 6px; background: var(--field); border: 1px solid var(--edge); border-radius: 3px; outline: none; }
 .field:focus { border-color: var(--accent); }
-select.field { padding-right: 2px; }
+/* Drawn by us: WebKit on Linux cuts the words of its own menus in half at this height. */
+select.field { appearance: none; -webkit-appearance: none; padding: 0 20px 0 6px; line-height: 20px; text-overflow: ellipsis; background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 5'%3E%3Cpath d='M1 1l3 3 3-3' fill='none' stroke='%23aaa' stroke-width='1.2'/%3E%3C/svg%3E") no-repeat right 7px center / 8px 5px; }
 .seg { display: inline-flex; border: 1px solid var(--edge); border-radius: 4px; overflow: hidden; }
 .seg button { height: 20px; padding: 0 8px; background: var(--panel-2); border: 0; border-right: 1px solid var(--edge); color: var(--text); cursor: default; }
 .seg button:last-child { border-right: 0; }

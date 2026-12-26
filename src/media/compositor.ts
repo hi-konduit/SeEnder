@@ -148,11 +148,28 @@ export function drawLayer(ctx: Ctx, { project, layers }: Scene, index: number) {
       const fit = Math.min(W / sw, H / sh) * t.scale
       const w = sw * fit, h = sh * fit
       ctx.imageSmoothingQuality = 'high'
-      if (video) picture.draw(ctx, -w / 2, -h / 2, w, h)
+      if (video) drawVideo(ctx, picture, w, h)
       else ctx.drawImage(picture, -w / 2, -h / 2, w, h)
     }
   }
   ctx.restore()
+}
+
+let flat: OffscreenCanvas | undefined
+
+/** WebKit on Linux puts a video frame down solid, whatever the strength or mixing asked for. A canvas in between mixes right everywhere. */
+function drawVideo(ctx: Ctx, picture: VideoSample, w: number, h: number) {
+  if (ctx.globalAlpha === 1 && ctx.globalCompositeOperation === 'source-over') return picture.draw(ctx, -w / 2, -h / 2, w, h)
+  const { a, b } = ctx.getTransform()
+  // No more pixels than will be seen.
+  const k = Math.min(1, (w * Math.hypot(a, b)) / picture.displayWidth)
+  const fw = Math.max(1, Math.round(picture.displayWidth * k)), fh = Math.max(1, Math.round(picture.displayHeight * k))
+  if (!flat || flat.width !== fw || flat.height !== fh) flat = new OffscreenCanvas(fw, fh)
+  const between = flat.getContext('2d')!
+  between.imageSmoothingQuality = 'high'
+  between.clearRect(0, 0, fw, fh)
+  picture.draw(between, 0, 0, fw, fh)
+  ctx.drawImage(flat, -w / 2, -h / 2, w, h)
 }
 
 /** Words wrap inside 90% of the frame's width; the block is centred on the middle of the frame. */

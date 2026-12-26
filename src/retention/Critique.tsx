@@ -71,7 +71,7 @@ export function Critique() {
     <form className="critique" onSubmit={e => { e.preventDefault(); if (!busy) void send() }}>
       <strong>Deep AI critique (your own key)</strong>
       <label>Provider
-        <select value={provider} disabled={busy} onChange={e => { setError(''); change({ provider: e.target.value as Provider }) }}>
+        <select className="field" value={provider} disabled={busy} onChange={e => { setError(''); change({ provider: e.target.value as Provider }) }}>
           {Object.entries(PROVIDERS).map(([id, p]) => <option key={id} value={id}>{p.name}</option>)}
         </select>
       </label>

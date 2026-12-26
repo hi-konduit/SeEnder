@@ -40,6 +40,7 @@ npx tauri dev        # the Linux app; needs Rust, FFmpeg and webkit2gtk-4.1
 ```sh
 npm test             # the model, the grader, sound, picture and XML
 npm run test:e2e     # the whole editor in Chromium, at three widths; needs ffmpeg
+node tests/desktop/run.mjs  # the real Linux app, driven by WebKitWebDriver; see the top of the file
 ```
 
 Apple's FCPXML rules are Apple's to share, so they are not in this repository. Put `FCPXMLv1_11.dtd` in `tests/fixtures/` to have the tests check against them.
