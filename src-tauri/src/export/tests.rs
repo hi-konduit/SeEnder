@@ -123,7 +123,7 @@ fn mixes_sound_to_the_sample_with_the_viewers_ramps() {
     let dir = Scratch::new("sound");
     let mut p = plan(vec![tone(&dir.0, "tone.wav")], vec![Segment { frames: 90, layers: vec![] }]);
     let sound = |from: f64, to: f64| Sound {
-        file: 0, from, to, source: 0.25, level: 1.0, fade_in: [from, 0.0], fade_out: [to, 0.0], cross_in: [0.0, 0.0], cross_out: [0.0, 0.0],
+        file: 0, from, to, source: 0.25, level: 1.0, fade_in: [from, 0.0], fade_out: [to, 0.0], cross_in: [0.0, 0.0], cross_out: [0.0, 0.0], ..Default::default()
     };
     p.sounds = vec![
         Sound { fade_in: [0.5, 0.5], cross_out: [1.5, 0.5], ..sound(0.5, 2.0) },
@@ -151,7 +151,7 @@ fn mixes_sound_to_the_sample_with_the_viewers_ramps() {
 fn opens_only_a_few_sounds_at_a_time() {
     let many: Vec<Sound> = (0..150).map(|i| Sound {
         file: 0, from: i as f64 * 0.5, to: i as f64 * 0.5 + 0.5, source: 0.0, level: 1.0,
-        fade_in: [0.0, 0.0], fade_out: [0.0, 0.0], cross_in: [0.0, 0.0], cross_out: [0.0, 0.0],
+        fade_in: [0.0, 0.0], fade_out: [0.0, 0.0], cross_in: [0.0, 0.0], cross_out: [0.0, 0.0], ..Default::default()
     }).collect();
     let total = 75 * RATE;
     let all = stretches(&many, total);
@@ -200,7 +200,7 @@ fn seeking_into_a_file_keeps_its_own_times() {
         let want = 16.0 + 4.0 * ((107 + n) % 50) as f64;
         assert!((luma - want).abs() < 1.5, "frame {n}: {luma} instead of {want}");
     }
-    p.sounds = vec![Sound { file: 1, from: 0.0, to: 1.0, source: 3.25, level: 1.0, fade_in: [0.0, 0.0], fade_out: [0.0, 0.0], cross_in: [0.0, 0.0], cross_out: [0.0, 0.0] }];
+    p.sounds = vec![Sound { file: 1, from: 0.0, to: 1.0, source: 3.25, level: 1.0, fade_in: [0.0, 0.0], fade_out: [0.0, 0.0], cross_in: [0.0, 0.0], cross_out: [0.0, 0.0], ..Default::default() }];
     let all = [Facts::default(), facts(&p.files[1].path).unwrap()];
     let raw = fs::read(mix_sound(&p, &all, &dir.0, &AtomicBool::new(false), &|_, _| {}).unwrap()).unwrap();
     for i in [0usize, 24_000, 47_999] {

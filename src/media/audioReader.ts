@@ -2,16 +2,12 @@
 import { AudioSampleSink, type AudioSample, type InputAudioTrack } from 'mediabunny'
 import type { Asset, Project } from '../core/types'
 import { source } from './source'
-import type { Sound, SoundReader, Stereo } from './sound'
+import { hermite, type Sound, type SoundReader, type Stereo } from './sound'
+
+export { hermite }
 
 /** Decoded ahead of a seek, so that the decoder has settled by the time it matters. */
 const PREROLL = 0.1
-
-/** Cubic through four neighbours; exact when the position is a whole sample. */
-export function hermite(a: number, b: number, c: number, d: number, t: number) {
-  const c1 = (c - a) / 2, c2 = a - (5 * b) / 2 + 2 * c - d / 2, c3 = (d - a) / 2 + (3 * (b - c)) / 2
-  return ((c3 * t + c2) * t + c1) * t + b
-}
 
 export class FileSound implements SoundReader {
   private sink: AudioSampleSink

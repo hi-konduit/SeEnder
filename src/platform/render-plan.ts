@@ -4,11 +4,12 @@
  * strongly, or how loud.
  */
 import type { ExportOptions } from '../core/contracts'
+import { coefficients, type Biquad } from '../core/eq'
 import { projectDuration } from '../core/ops'
 import { fpsOf, toSeconds } from '../core/time'
 import type { Id, Project } from '../core/types'
 import { layersAt, type Layer } from '../media/layers'
-import { soundsOf } from '../media/sound'
+import { soundsOf, type Sound } from '../media/sound'
 
 export const RATE = 48000
 
@@ -40,6 +41,13 @@ export interface PlanSound {
   fadeOut: [number, number]
   crossIn: [number, number]
   crossOut: [number, number]
+  /** Volume keyframes, speed, and envelopes on top: as in Sound (src/media/sound.ts). */
+  keys?: Sound['keys']
+  rate?: number
+  keepPitch?: boolean
+  outer?: Sound['outer']
+  /** EQ sections for RATE, run one after another. */
+  eq?: Biquad[]
 }
 export interface RenderPlan {
   format: 'mp4' | 'webm'
@@ -125,7 +133,8 @@ export function renderPlan(p: Project, o: ExportOptions): RenderPlan {
     for (const l of segment.layers) if (l.alpha.every(a => a === l.alpha[0])) l.alpha.length = 1
   }
 
-  const sounds = soundsOf(p).filter(s => s.to > s.from).map(({ key: _, assetId, ...s }) => ({ ...s, file: fileOf(assetId, assetId) }))
+  const sounds = soundsOf(p).filter(s => s.to > s.from)
+    .map(({ key: _, assetId, eq, ...s }) => ({ ...s, file: fileOf(assetId, assetId), ...(eq && { eq: eq.flatMap(e => coefficients(e, RATE)) }) }))
 
   if (missing.size) throw new Error(missingMessage([...missing]))
   return {
