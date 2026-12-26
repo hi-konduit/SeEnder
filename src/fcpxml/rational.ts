@@ -65,6 +65,28 @@ export function framesOf(t: Time, fps: Rational): { frames: number; exact: boole
 export const timeOfFrames = (frames: number, fps: Rational): Time =>
   time(BigInt(Math.round(frames)) * BigInt(fps.den), BigInt(fps.num))
 
+/**
+ * A frame count that may be fractional (speed maps do this) as an exact time. The count becomes the simplest fraction
+ * within 1e-9 frames, so 3000/7 frames comes out as 3000/7 frames, not a long decimal.
+ */
+export function framesToTime(frames: number, fps: Rational): Time {
+  const x = frames
+  const tol = 1e-9 * Math.max(1, Math.abs(x))
+  let p0 = 0, q0 = 1, p1 = 1, q1 = 0
+  let r = x
+  for (let i = 0; i < 40; i++) {
+    const a = Math.floor(r)
+    ;[p0, q0, p1, q1] = [p1, q1, a * p1 + p0, a * q1 + q0]
+    if (Math.abs(x - p1 / q1) < tol || r === a) break
+    r = 1 / (r - a)
+  }
+  if (q1 === 0) return timeOfFrames(Math.round(x), fps)
+  return time(BigInt(p1) * BigInt(fps.den), BigInt(q1) * BigInt(fps.num))
+}
+
+/** An exact time as a count of frames, possibly fractional. */
+export const framesOfTime = (t: Time, fps: Rational): number => Number(t.n * BigInt(fps.num)) / Number(t.d * BigInt(fps.den))
+
 /** One frame: 1001/30000s at 29.97. */
 export const frameDuration = (fps: Rational): Time => time(fps.den, fps.num)
 

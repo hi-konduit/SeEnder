@@ -41,6 +41,7 @@ export function XmlExportDialog() {
       {made.error && <p className="error-text">Could not make the XML: {made.error}</p>}
       {made.result && <>
         <p>{RELINK}</p>
+        <p>Final Cut does not show colour, LUT or EQ settings. SeEnder saves them in the file so they come back when you import it here.</p>
         <div className="dim">Left out or changed:</div>
         {made.result.notes.length
           ? <ul className="note-list">{made.result.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>

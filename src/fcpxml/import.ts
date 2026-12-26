@@ -1,15 +1,19 @@
 /**
  * FCPXML -> project. Reads 1.8 to 1.13 from our own files and from Final Cut's: the storyline, connected clips at any
- * depth, secondary storylines (nested <spine lane=...>), titles, volume, transform, opacity, fades, markers and cross dissolves.
- * What is not carried over becomes a sentence in notes. An unknown element is skipped, never an error.
+ * depth, secondary storylines (nested <spine lane=...>), compound clips (ref-clip to a <media> with a sequence, nested too),
+ * titles, volume, transform, opacity, fades, keyframes, speed (timeMap), markers, cross dissolves and SeEnder's own colour,
+ * LUT and EQ metadata. What is not carried over becomes a sentence in notes. An unknown element is skipped, never an error.
  *
  * The XML reader is ours (no DOMParser), so the same code runs in Node tests and in the browser.
  */
-import type { Asset, AssetKind, Clip, Marker, Project, Rational, StoryItem, TitleStyle, Transform } from '../core/types'
+import type { Asset, AssetKind, Clip, ColorGrade, Compound, EqPreset, Id, Key, KeyProp, Lut, Marker, Project, Rational, Retime, StoryItem, TitleStyle, Transform } from '../core/types'
 import { DEFAULT_STILL_SECONDS, assetFrames, gapItem, newId } from '../core/ops'
+import { NEUTRAL } from '../core/color'
+import { EQ_PRESETS } from '../core/eq'
 import type { FcpxmlImport } from './index'
-import { AUDIO_RATES } from './export'
-import { Notes, framesOf, parseTime, rateOfFrameDuration, toSeconds } from './rational'
+import { AUDIO_RATES, SEENDER_COLOR, SEENDER_EQ, SEENDER_LUTS } from './export'
+import { animatedOnly, keysFromWire, type RawKey } from './keyframes'
+import { Notes, framesOf, framesOfTime, parseTime, rateOfFrameDuration, toSeconds } from './rational'
 
 // ------------------------------------------------------------------ a small XML reader
 
@@ -99,6 +103,9 @@ const textOf = (n: XNode): string => n.text + n.kids.map(textOf).join('')
 const CLIP_TAGS = new Set(['asset-clip', 'video', 'audio', 'title', 'clip', 'sync-clip', 'ref-clip', 'mc-clip', 'audition', 'live-drawing', 'caption'])
 
 /** Children that carry settings, text or structure we read in place, or that carry nothing we keep. */
+/** Picture and sound settings this app does not read. Warned about only when switched on: Final Cut writes some others on every clip. */
+const UNREAD_SETTINGS = new Set(['adjust-crop', 'adjust-corners', 'adjust-stabilization', 'adjust-rollingShutter', 'adjust-360-transform',
+  'adjust-cinematic', 'adjust-colorConform', 'adjust-noiseReduction', 'adjust-humReduction', 'adjust-EQ', 'adjust-matchEQ', 'adjust-panner'])
 const QUIET = new Set([
   'param', 'text', 'text-style-def', 'text-style', 'note', 'metadata', 'media-rep', 'mc-source', 'sync-source', 'conform-rate',
   'audio-channel-source', 'audio-role-source', 'object-tracker', 'crop-rect', 'trim-rect', 'pan-rect', 'bookmark', 'reserved',
@@ -117,6 +124,14 @@ const num = (s: string | undefined, dflt: number): number => {
   return Number.isFinite(v) ? v : dflt
 }
 
+/** A number from an attribute or a keyframe value, "-6dB" included; undefined when it is not one. */
+const numOf = (s: string | undefined): number | undefined => {
+  const t = (s ?? '').trim().replace(/dB$/i, '')
+  if (t === '') return undefined
+  const v = Number(t)
+  return Number.isFinite(v) ? v : undefined
+}
+
 const laneOf = (n: XNode): number => {
   const v = Math.trunc(Number(n.attrs.lane ?? 0))
   return Number.isFinite(v) ? v : 0
@@ -128,8 +143,6 @@ const pair = (s: string | undefined, dflt: [number, number]): [number, number] =
 }
 
 const dbOf = (s: string | undefined): number => num((s ?? '').replace(/dB$/i, ''), 0)
-
-const countKeyframes = (n: XNode): number => n.kids.reduce((s, k) => s + (k.tag === 'keyframe' ? 1 : 0) + countKeyframes(k), 0)
 
 const hexOf = (rgba: string | undefined): string => {
   const parts = (rgba ?? '').trim().split(/\s+/).map(Number)
@@ -145,6 +158,20 @@ const decodePath = (s: string): string => {
     return s
   }
 }
+
+/** SeEnder's own metadata on one element: md entries and params named com.seender.*. */
+const seenderOf = (el: XNode): Record<string, string> => {
+  const out: Record<string, string> = {}
+  for (const k of el.kids) {
+    if (k.tag === 'metadata') {
+      for (const md of k.kids) if (md.tag === 'md' && md.attrs.key?.startsWith('com.seender.') && md.attrs.value !== undefined) out[md.attrs.key] = md.attrs.value
+    }
+    if (k.tag === 'param' && k.attrs.name?.startsWith('com.seender.') && k.attrs.value !== undefined) out[k.attrs.name] = k.attrs.value
+  }
+  return out
+}
+
+const hasKeyframes = (n: XNode): boolean => n.kids.some(k => k.tag === 'keyframe' || hasKeyframes(k))
 
 // ------------------------------------------------------------------ import
 
@@ -164,10 +191,12 @@ export function importProject(xml: string): FcpxmlImport {
   const formats = new Map<string, XNode>()
   const effects = new Map<string, XNode>()
   const assetNodes: XNode[] = []
+  const mediaNodes = new Map<string, XNode>()
   for (const r of root.kids.filter(k => k.tag === 'resources').flatMap(k => k.kids)) {
     if (r.tag === 'format') formats.set(r.attrs.id ?? '', r)
     else if (r.tag === 'effect') effects.set(r.attrs.id ?? '', r)
     else if (r.tag === 'asset') assetNodes.push(r)
+    else if (r.tag === 'media' && r.attrs.id) mediaNodes.set(r.attrs.id, r)
   }
 
   // the first project (timeline) in the file
@@ -206,6 +235,21 @@ export function importProject(xml: string): FcpxmlImport {
     return frames
   }
 
+  // SeEnder's LUTs, kept on the sequence
+  const luts: Record<Id, Lut> = {}
+  const lutText = seenderOf(sequence)[SEENDER_LUTS]
+  if (lutText !== undefined) {
+    try {
+      const list = JSON.parse(lutText) as unknown
+      if (!Array.isArray(list)) throw new Error('not a list')
+      for (const l of list as Lut[]) {
+        if (typeof l?.id === 'string' && typeof l.name === 'string' && typeof l.size === 'number' && typeof l.data === 'string') luts[l.id] = l
+      }
+    } catch {
+      notes.add('seender-luts', () => 'The colour LUTs saved by SeEnder could not be read; the colour that used them was left out.')
+    }
+  }
+
   // assets
   const assets: Record<string, Asset> = {}
   const assetByRef = new Map<string, { asset: Asset; frames: number }>()
@@ -240,7 +284,7 @@ export function importProject(xml: string): FcpxmlImport {
 
   // ---------------------------------------------------------------- clips
 
-  type Looks = { transform: Transform; opacity: number; volumeDb: number; fadeIn: number; fadeOut: number }
+  type Looks = { transform: Transform; opacity: number; volumeDb: number; fadeIn: number; fadeOut: number; keys: Partial<Record<KeyProp, Key[]>> }
 
   const fadesOf = (adj: XNode): { fadeIn?: number; fadeOut?: number } => {
     let fadeIn: number | undefined
@@ -254,11 +298,50 @@ export function importProject(xml: string): FcpxmlImport {
     return { fadeIn, fadeOut }
   }
 
-  const keyframeNote = () => notes.add('keyframes', n => `${n} setting${n === 1 ? ' was' : 's were'} animated in Final Cut; keyframes are not imported, so each uses its starting value.`)
+  const badKey = () => notes.add('badkey', n => `${n} keyframe${n === 1 ? ' has' : 's have'} a time or value that could not be read; ${n === 1 ? 'it was' : 'they were'} left out.`)
+
+  /** The keyframes of a param: values made by `pick`. Those with a bad time or value are left out, with a note. */
+  const rawKeysOf = (param: XNode, pick: (v: string) => number | undefined, bad: () => void): RawKey[] => {
+    const list = param.kids.find(k => k.tag === 'keyframeAnimation')?.kids.filter(k => k.tag === 'keyframe') ?? []
+    return list.flatMap(k => {
+      const v = pick(k.attrs.value ?? '')
+      if (!parseTime(k.attrs.time) || v === undefined) { bad(); return [] }
+      return [{ at: tf(k.attrs.time), value: v, curve: k.attrs.curve === 'linear' ? 'linear' : 'smooth' }]
+    })
+  }
+
+  /** A parameter's keys, one list for one value. Drops the keys that only repeat the plain value when `plain` is given. */
+  const keysOf = (raw: RawKey[], plain?: number): Key[] | undefined => {
+    const list = keysFromWire(raw)
+    if (!list.length) return undefined
+    return plain === undefined ? list : animatedOnly(list, plain)
+  }
+
+  /** x and y: one "position" in Final Cut. Each axis keeps its keys; a constant run keeps only its ends. */
+  const positionKeys = (param: XNode, scale: number, base: Transform, keys: Partial<Record<KeyProp, Key[]>>) => {
+    const pick = (v: string): [number, number] | undefined => {
+      const parts = v.trim().split(/\s+/).map(Number)
+      return parts.length === 2 && parts.every(Number.isFinite) ? [parts[0], parts[1]] : undefined
+    }
+    const pts = rawKeysOf(param, v => pick(v)?.[0], badKey)
+    const ys = rawKeysOf(param, v => pick(v)?.[1], () => undefined)
+    const xs = pts.map(k => ({ ...k, value: k.value / scale }))
+    const yv = ys.map(k => ({ ...k, value: (0 - k.value) / scale }))
+    const x = keysOf(xs.length ? xs : [], base.x)
+    const y = keysOf(yv, base.y)
+    if (x) keys.x = dropRedundant(x)
+    if (y) keys.y = dropRedundant(y)
+  }
+
+  /** Keys with the same value on both sides of them change nothing; keep the ends of such a run. */
+  const dropRedundant = (list: Key[]): Key[] => list.filter((k, i) => {
+    const before = list[i - 1], after = list[i + 1]
+    return !(before && after && before.value === k.value && after.value === k.value)
+  })
 
   /** Picture and sound settings of one clip. A title's position may come from its Position parameter. */
   const readLooks = (el: XNode, titlePosition: boolean): Looks => {
-    const out: Looks = { transform: { x: 0, y: 0, scale: 1, rotation: 0 }, opacity: 1, volumeDb: 0, fadeIn: 0, fadeOut: 0 }
+    const out: Looks = { transform: { x: 0, y: 0, scale: 1, rotation: 0 }, opacity: 1, volumeDb: 0, fadeIn: 0, fadeOut: 0, keys: {} }
     let blendFade: { fadeIn?: number; fadeOut?: number } = {}
     let volumeFade: { fadeIn?: number; fadeOut?: number } = {}
     let hasTransform = false
@@ -267,28 +350,51 @@ export function importProject(xml: string): FcpxmlImport {
         hasTransform = true
         const [px, py] = pair(k.attrs.position, [0, 0])
         const [sx, sy] = pair(k.attrs.scale, [1, 1])
-        out.transform = { x: px / 100, y: -py / 100, scale: sx, rotation: -num(k.attrs.rotation, 0) }
+        out.transform = { x: px / 100, y: (0 - py) / 100, scale: sx, rotation: 0 - num(k.attrs.rotation, 0) }
         if (sx !== sy) notes.add('nonuniform', n => `${n} clip${n === 1 ? ' has' : 's have'} a non-uniform scale; the horizontal scale was used.`)
         const [ax, ay] = pair(k.attrs.anchor, [0, 0])
         if (ax !== 0 || ay !== 0) notes.add('anchor', n => `${n} clip${n === 1 ? ' has' : 's have'} a moved anchor point, which is not imported; the clip is positioned by its centre.`)
-        if (countKeyframes(k)) keyframeNote()
+        const pos = k.kids.find(p => p.tag === 'param' && p.attrs.name?.toLowerCase() === 'position')
+        if (pos) positionKeys(pos, 100, out.transform, out.keys)
+        const sc = k.kids.find(p => p.tag === 'param' && p.attrs.name?.toLowerCase() === 'scale')
+        if (sc) {
+          const list = keysOf(rawKeysOf(sc, v => numOf(v.trim().split(/\s+/)[0]), badKey))
+          if (list) out.keys.scale = list
+        }
+        const rot = k.kids.find(p => p.tag === 'param' && p.attrs.name?.toLowerCase() === 'rotation')
+        if (rot) {
+          const list = keysOf(rawKeysOf(rot, v => { const n = numOf(v); return n === undefined ? undefined : 0 - n }, badKey))
+          if (list) out.keys.rotation = list
+        }
       }
       if (k.tag === 'adjust-blend') {
         out.opacity = num(k.attrs.amount, 1)
         blendFade = fadesOf(k)
-        if (countKeyframes(k)) keyframeNote()
+        const amount = k.kids.find(p => p.tag === 'param' && p.attrs.name === 'amount')
+        if (amount) {
+          const list = keysOf(rawKeysOf(amount, numOf, badKey))
+          if (list) out.keys.opacity = list
+        }
       }
       if (k.tag === 'adjust-volume') {
         out.volumeDb = dbOf(k.attrs.amount)
         volumeFade = fadesOf(k)
-        if (countKeyframes(k)) keyframeNote()
+        const amount = k.kids.find(p => p.tag === 'param' && p.attrs.name === 'amount')
+        if (amount) {
+          const list = keysOf(rawKeysOf(amount, numOf, badKey))
+          if (list) out.keys.volumeDb = list
+        }
+      }
+      if (k.tag.startsWith('adjust-') && !['adjust-transform', 'adjust-blend', 'adjust-volume'].includes(k.tag) && hasKeyframes(k)) {
+        notes.add('other-animation', n => `${n} setting${n === 1 ? ' is' : 's are'} animated in Final Cut, but that animation is not imported.`)
       }
     }
     if (titlePosition && !hasTransform) {
       const pos = el.kids.find(k => k.tag === 'param' && k.attrs.name === 'Position')
       if (pos) {
         const [px, py] = pair(pos.attrs.value, [0, 0])
-        out.transform = { x: px / height, y: -py / height, scale: 1, rotation: 0 }
+        out.transform = { x: px / height, y: (0 - py) / height, scale: 1, rotation: 0 }
+        positionKeys(pos, height, out.transform, out.keys)
       }
     }
     out.fadeIn = blendFade.fadeIn ?? volumeFade.fadeIn ?? 0
@@ -299,7 +405,30 @@ export function importProject(xml: string): FcpxmlImport {
   const base = (kind: Clip['kind'], name: string, duration: number, looks: Looks, enabled: boolean): Clip => ({
     id: newId(), kind, name, start: 0, duration: Math.max(1, duration), enabled, use: 'all',
     volumeDb: looks.volumeDb, fadeIn: looks.fadeIn, fadeOut: looks.fadeOut, opacity: looks.opacity, transform: looks.transform,
+    ...(Object.keys(looks.keys).length ? { keys: looks.keys } : {}),
   })
+
+  /** SeEnder's colour, LUT and EQ on a clip. A colour that cannot be read is left out, with a note. */
+  const withSeender = (clip: Clip, el: XNode): Clip => {
+    const sd = seenderOf(el)
+    let out = clip
+    const colour = sd[SEENDER_COLOR]
+    if (colour !== undefined) {
+      const g = readColor(colour)
+      if (!g) notes.add('colour-bad', () => 'Colour settings saved by SeEnder could not be read and were left out.')
+      else if (g.lut && !luts[g.lut]) {
+        notes.add('lut-missing', () => 'A colour uses a LUT that is not in this file; the LUT was left out and the colour kept without it.')
+        const { lut: _lost, ...rest } = g
+        out = { ...out, color: rest }
+      } else out = { ...out, color: g }
+    }
+    const eq = sd[SEENDER_EQ]
+    if (eq !== undefined) {
+      if (EQ_PRESETS.some(e => e.id === eq)) out = { ...out, eq: eq as EqPreset }
+      else notes.add('eq-unknown', () => 'A sound EQ preset saved by SeEnder is not one this version knows; it was left out.')
+    }
+    return out
+  }
 
   const titleClip = (el: XNode): Clip => {
     const eff = effects.get(el.attrs.ref ?? '')
@@ -321,10 +450,29 @@ export function importProject(xml: string): FcpxmlImport {
       ...(style.shadowColor && { shadow: true }),
     }
     const clip = base('title', el.attrs.name ?? (texts.slice(0, 40) || 'Title'), tf(el.attrs.duration), readLooks(el, true), el.attrs.enabled !== '0')
-    return { ...clip, title }
+    return withSeender({ ...clip, title }, el)
   }
 
   const srcUse = (s: string | undefined): Clip['use'] => (s === 'video' || s === 'audio' ? s : 'all')
+
+  /** The speed of a file clip, from its timeMap. Points keep the order they are read in; the model's lines join them. */
+  const retimeOf = (el: XNode): Retime | undefined => {
+    const tm = el.kids.find(k => k.tag === 'timeMap')
+    if (!tm) return undefined
+    const pts = tm.kids.filter(k => k.tag === 'timept').flatMap(k => {
+      const t = parseTime(k.attrs.time)
+      const s = parseTime(k.attrs.value)
+      if (!t || !s) { badKey(); return [] }
+      if (k.attrs.interp !== 'linear') notes.add('timemap-smooth', n => `${n} speed change${n === 1 ? ' is' : 's are'} smooth in Final Cut; ${n === 1 ? 'it is' : 'they are'} read as straight lines between the points.`)
+      return [{ at: framesOfTime(t, fps), source: framesOfTime(s, fps) }]
+    }).sort((a, b) => a.at - b.at)
+    const points = pts.filter((p, i) => pts[i + 1]?.at !== p.at)
+    if (points.length < 2) {
+      notes.add('timemap-short', () => 'A speed change with fewer than two points was read as normal speed.')
+      return undefined
+    }
+    return { points, keepPitch: tm.attrs.preservesPitch !== '0' }
+  }
 
   /** A media clip, or undefined (noted) when the resource is not a file we have. */
   const mediaClip = (el: XNode): Clip | undefined => {
@@ -336,9 +484,6 @@ export function importProject(xml: string): FcpxmlImport {
       return undefined
     }
     const { asset, frames } = hit
-    if (el.kids.some(k => k.tag === 'timeMap')) {
-      notes.add('timemap', n => `${n} clip${n === 1 ? ' had a' : 's had'} speed change (timeMap); ${n === 1 ? 'it plays' : 'they play'} at normal speed here.`)
-    }
     const start = tf(el.attrs.start)
     const duration = el.attrs.duration !== undefined
       ? tf(el.attrs.duration)
@@ -347,11 +492,62 @@ export function importProject(xml: string): FcpxmlImport {
       ? srcUse(el.attrs.srcEnable)
       : el.tag === 'video' && asset.kind === 'video' ? 'video' : 'all'
     const looks = readLooks(el, false)
-    return {
+    const retime = asset.kind === 'image' ? undefined : retimeOf(el)
+    const clip: Clip = {
       ...base('media', el.attrs.name ?? asset.name.replace(/\.[^.]+$/, ''), duration, looks, el.attrs.enabled !== '0'),
       assetId: asset.id,
       start,
       use,
+      ...(retime && { retime }),
+    }
+    return withSeender(clip, el)
+  }
+
+  /** A compound clip: a ref-clip to a <media> that holds a sequence. Its own clips are read as a storyline of their own. */
+  const opening = new Set<string>()
+  const compoundClip = (el: XNode): Clip | undefined => {
+    const ref = el.attrs.ref ?? ''
+    const media = mediaNodes.get(ref)
+    const spine = media?.kids.find(k => k.tag === 'sequence')?.kids.find(k => k.tag === 'spine')
+    if (!media || !spine) return undefined
+    if (opening.has(ref)) {
+      notes.add('compound-loop', () => 'A compound clip that holds itself was left out.')
+      return undefined
+    }
+    opening.add(ref)
+    const storyline = readStory(spine, false)
+    opening.delete(ref)
+    if (!storyline.length) return undefined
+    const cid = newId()
+    compounds[cid] = { id: cid, name: media.attrs.name ?? 'Compound Clip', storyline }
+    const duration = Math.max(1, tf(el.attrs.duration))
+    const clip: Clip = {
+      ...base('compound', el.attrs.name ?? media.attrs.name ?? 'Compound Clip', duration, readLooks(el, false), el.attrs.enabled !== '0'),
+      compoundId: cid,
+      start: tf(el.attrs.start),
+      use: srcUse(el.attrs.srcEnable),
+    }
+    return withSeender(clip, el)
+  }
+
+  /** The colour saved by SeEnder: a grade with its look or LUT; anything it cannot read gives undefined. */
+  const readColor = (text: string): ColorGrade | undefined => {
+    try {
+      const j = JSON.parse(text) as Partial<ColorGrade> | null
+      if (!j || typeof j !== 'object') return undefined
+      const n = (x: unknown, d: number) => (typeof x === 'number' && Number.isFinite(x) ? x : d)
+      return {
+        exposure: n(j.exposure, NEUTRAL.exposure),
+        contrast: n(j.contrast, NEUTRAL.contrast),
+        saturation: n(j.saturation, NEUTRAL.saturation),
+        temperature: n(j.temperature, NEUTRAL.temperature),
+        tint: n(j.tint, NEUTRAL.tint),
+        lookAmount: n(j.lookAmount, NEUTRAL.lookAmount),
+        ...(typeof j.look === 'string' && { look: j.look }),
+        ...(typeof j.lut === 'string' && { lut: j.lut }),
+      }
+    } catch {
+      return undefined
     }
   }
 
@@ -359,24 +555,30 @@ export function importProject(xml: string): FcpxmlImport {
 
   type Root = { pos: number; item: StoryItem }
   type Conn = { pos: number; lane: number; clip: Clip }
-  const roots: Root[] = []
-  const conn: Conn[] = []
-  const markers: { frame: number; name: string }[] = []
-  const transitions: { offset: number; duration: number }[] = []
+  /** One storyline being read: the timeline, a compound's sequence, or a secondary storyline inside a clip. */
+  interface Story {
+    roots: Root[]
+    conn: Conn[]
+    transitions: { offset: number; duration: number }[]
+    /** Markers go to the timeline only; a compound has none in the model. */
+    markers: { frame: number; name: string }[] | null
+  }
+  const timelineMarkers: { frame: number; name: string }[] = []
 
-  const placeholder = (el: XNode, pos: number, lane: number, root: boolean, dur: number, what: string) => {
+  const placeholder = (el: XNode, s: Story, pos: number, lane: number, root: boolean, dur: number, what: string) => {
     notes.add(`placeholder:${el.tag}`, n => `${n} ${what}${n === 1 ? ' was' : 's were'} not imported${root ? `; ${n === 1 ? 'a gap keeps its place' : 'gaps keep their places'}` : ''}.`)
-    if (root && lane === 0) roots.push({ pos, item: { ...gapItem(Math.max(1, dur)), name: el.attrs.name ?? 'Gap' } })
+    if (root && lane === 0) s.roots.push({ pos, item: { ...gapItem(Math.max(1, dur)), name: el.attrs.name ?? 'Gap' } })
   }
 
   /** Children of a clip: markers, nested connected clips and secondary storylines. */
-  const processKids = (el: XNode, pos: number, start: number, skipSpine: boolean) => {
+  const processKids = (el: XNode, s: Story, pos: number, start: number, skipSpine: boolean) => {
     for (const k of el.kids) {
       if (k.tag === 'marker' || k.tag === 'chapter-marker') {
         if (k.tag === 'chapter-marker') notes.add('chapter', () => 'Chapter markers came in as plain markers.')
-        markers.push({ frame: pos + tf(k.attrs.start) - start, name: k.attrs.value ?? 'Marker' })
+        if (s.markers) s.markers.push({ frame: pos + tf(k.attrs.start) - start, name: k.attrs.value ?? 'Marker' })
+        else notes.add('compound-marker', () => 'Markers inside a compound clip were not imported.')
       } else if (k.tag === 'spine') {
-        if (!skipSpine) walkSpine(k, pos + tf(k.attrs.offset) - start, laneOf(k), false)
+        if (!skipSpine) walkSpine(k, s, pos + tf(k.attrs.offset) - start, laneOf(k), false)
       } else if (k.tag === 'filter-video' || k.tag === 'filter-audio' || k.tag === 'filter-video-mask') {
         notes.add('filters', n => `${n} video or audio effect${n === 1 ? '' : 's'} (colour, blur and the like) ${n === 1 ? 'was' : 'were'} not imported.`)
       } else if (k.tag === 'keyword' || k.tag === 'rating' || k.tag === 'analysis-marker' || k.tag === 'keyword-collection') {
@@ -384,7 +586,9 @@ export function importProject(xml: string): FcpxmlImport {
       } else if (CLIP_TAGS.has(k.tag) || k.tag === 'gap') {
         const lane = laneOf(k)
         if (lane === 0) notes.add('unlaned', n => `${n} clip${n === 1 ? ' hangs' : 's hang'} on a clip without a lane number and ${n === 1 ? 'was' : 'were'} left out.`)
-        else processItem(k, pos + tf(k.attrs.offset) - start, lane, false)
+        else processItem(k, s, pos + tf(k.attrs.offset) - start, lane, false)
+      } else if (UNREAD_SETTINGS.has(k.tag)) {
+        if (k.attrs.enabled !== '0') notes.add(`unread:${k.tag}`, () => `A ${k.tag.replace('adjust-', '')} setting (crop, stabilisation, EQ or the like) is switched on in the file but was not imported.`)
       } else if (!QUIET.has(k.tag)) {
         notes.add(`unknown:${k.tag}`, n => `Element <${k.tag}> is not supported and was skipped${n > 1 ? ` (${n} times)` : ''}.`)
       }
@@ -392,8 +596,12 @@ export function importProject(xml: string): FcpxmlImport {
   }
 
   /** One storyline item or connected clip. Returns its length on the timeline, in frames. */
-  const processItem = (el: XNode, pos: number, lane: number, root: boolean): number => {
+  const processItem = (el: XNode, s: Story, pos: number, lane: number, root: boolean): number => {
     const start = tf(el.attrs.start)
+    const put = (clip: Clip) => {
+      if (root && lane === 0) s.roots.push({ pos, item: { ...clip, connected: [] } as StoryItem })
+      else if (lane !== 0) s.conn.push({ pos, lane, clip })
+    }
     switch (el.tag) {
       case 'asset-clip':
       case 'video':
@@ -401,18 +609,17 @@ export function importProject(xml: string): FcpxmlImport {
       case 'title': {
         const clip = el.tag === 'title' ? titleClip(el) : mediaClip(el)
         if (!clip) {
-          placeholder(el, pos, lane, root, tf(el.attrs.duration), 'clip')
+          placeholder(el, s, pos, lane, root, tf(el.attrs.duration), 'clip')
           return Math.max(1, tf(el.attrs.duration))
         }
-        if (root && lane === 0) roots.push({ pos, item: { ...clip, connected: [] } })
-        else if (lane !== 0) conn.push({ pos, lane, clip })
-        processKids(el, pos, start, false)
+        put(clip)
+        processKids(el, s, pos, start, false)
         return clip.duration
       }
       case 'gap': {
         const dur = Math.max(1, tf(el.attrs.duration))
-        if (root && lane === 0) roots.push({ pos, item: { ...gapItem(dur), name: el.attrs.name ?? 'Gap', enabled: el.attrs.enabled !== '0' } })
-        processKids(el, pos, start, false)
+        if (root && lane === 0) s.roots.push({ pos, item: { ...gapItem(dur), name: el.attrs.name ?? 'Gap', enabled: el.attrs.enabled !== '0' } })
+        processKids(el, s, pos, start, false)
         return dur
       }
       case 'clip':
@@ -420,26 +627,34 @@ export function importProject(xml: string): FcpxmlImport {
         const spines = el.kids.filter(k => k.tag === 'spine')
         const dur = Math.max(1, tf(el.attrs.duration))
         if (!spines.length) {
-          placeholder(el, pos, lane, root, dur, el.tag === 'clip' ? 'compound clip' : 'synchronised clip')
+          placeholder(el, s, pos, lane, root, dur, el.tag === 'clip' ? 'compound clip' : 'synchronised clip')
           return dur
         }
         notes.add(el.tag === 'clip' ? 'compound' : 'sync', n => `${n} ${el.tag === 'clip' ? 'compound clip' : 'synchronised clip'}${n === 1 ? '' : 's'} ${n === 1 ? 'was' : 'were'} opened: the clips inside came in; the separate sound of synchronised clips did not.`)
-        for (const sp of spines) walkSpine(sp, pos - start, lane, root)
-        processKids(el, pos, start, true)
+        for (const sp of spines) walkSpine(sp, s, pos - start, lane, root)
+        processKids(el, s, pos, start, true)
         return dur
       }
-      case 'ref-clip':
-        placeholder(el, pos, lane, root, tf(el.attrs.duration), 'reference clip (a compound clip from the library)')
-        return Math.max(1, tf(el.attrs.duration))
+      case 'ref-clip': {
+        const dur = Math.max(1, tf(el.attrs.duration))
+        const clip = compoundClip(el)
+        if (!clip) {
+          placeholder(el, s, pos, lane, root, dur, 'reference clip (a compound clip from the library)')
+          return dur
+        }
+        put(clip)
+        processKids(el, s, pos, start, true)
+        return clip.duration
+      }
       case 'mc-clip':
-        placeholder(el, pos, lane, root, tf(el.attrs.duration), 'multicam clip')
+        placeholder(el, s, pos, lane, root, tf(el.attrs.duration), 'multicam clip')
         return Math.max(1, tf(el.attrs.duration))
       case 'audition':
-        placeholder(el, pos, lane, root, tf(el.attrs.duration), 'audition')
+        placeholder(el, s, pos, lane, root, tf(el.attrs.duration), 'audition')
         return Math.max(1, tf(el.attrs.duration))
       case 'live-drawing':
       case 'caption':
-        placeholder(el, pos, lane, root, tf(el.attrs.duration), el.tag === 'caption' ? 'caption' : 'drawing')
+        placeholder(el, s, pos, lane, root, tf(el.attrs.duration), el.tag === 'caption' ? 'caption' : 'drawing')
         return Math.max(1, tf(el.attrs.duration))
       default:
         return 0
@@ -452,7 +667,7 @@ export function importProject(xml: string): FcpxmlImport {
   }
 
   /** A spine: the timeline's (base 0), a compound clip's, or a secondary storyline's (lane = its lane). */
-  const walkSpine = (spine: XNode, base: number, lane: number, root: boolean) => {
+  const walkSpine = (spine: XNode, s: Story, at: number, lane: number, root: boolean) => {
     let cursor = 0
     for (const k of spine.kids) {
       if (k.tag === 'transition') {
@@ -463,82 +678,92 @@ export function importProject(xml: string): FcpxmlImport {
           notes.add('transition', n => `${n} transition${n === 1 ? ' other than Cross Dissolve was' : 's other than Cross Dissolve were'} not imported.`)
           continue
         }
-        transitions.push({ offset: base + tf(k.attrs.offset), duration: Math.max(0, tf(k.attrs.duration)) })
+        s.transitions.push({ offset: at + tf(k.attrs.offset), duration: Math.max(0, tf(k.attrs.duration)) })
         continue
       }
       if (!CLIP_TAGS.has(k.tag) && k.tag !== 'gap') {
         if (!QUIET.has(k.tag)) notes.add(`unknown:${k.tag}`, n => `Element <${k.tag}> is not supported and was skipped${n > 1 ? ` (${n} times)` : ''}.`)
         continue
       }
-      const pos = base + (k.attrs.offset !== undefined ? tf(k.attrs.offset) : cursor)
-      const dur = processItem(k, pos, lane, root)
-      cursor = pos - base + dur
+      const pos = at + (k.attrs.offset !== undefined ? tf(k.attrs.offset) : cursor)
+      const dur = processItem(k, s, pos, lane, root)
+      cursor = pos - at + dur
     }
   }
 
-  const spine = sequence.kids.find(k => k.tag === 'spine')
-  if (spine) walkSpine(spine, 0, 0, true)
-
-  // ---------------------------------------------------------------- the storyline
-
-  const items: StoryItem[] = []
-  let end = 0
-  for (const r of roots) {
-    if (r.item.duration <= 0) continue
-    if (r.pos > end) {
-      items.push(gapItem(r.pos - end))
-      end = r.pos
-    } else if (r.pos < end) {
-      notes.add('overlap', () => 'Some storyline clips overlapped; they were placed one after another.')
-    }
-    items.push(r.item)
-    end += r.item.duration
-  }
-
-  // connected clips hang on the storyline item under their start
-  for (const c of conn) {
-    if (c.pos < 0) { notes.add('before-start', () => 'Clips that start before the timeline were left out.'); continue }
-    let total = items.reduce((s, i) => s + i.duration, 0)
-    if (c.pos >= total) {
-      const need = c.pos + c.clip.duration - total
-      const last = items.at(-1)
-      if (last?.kind === 'gap') last.duration += need
-      else items.push(gapItem(need))
-      total += need
-      notes.add('past-end', () => 'Connected clips past the end of the storyline were placed on a new gap.')
-    }
-    let at = 0
-    for (const item of items) {
-      if (c.pos < at + item.duration) {
-        item.connected.push({ ...c.clip, lane: c.lane, offset: c.pos - at })
-        break
+  /** Items of one storyline in order: gaps where the storyline is empty, connected clips hung, cross dissolves set. */
+  const assemble = (s: Story): StoryItem[] => {
+    const items: StoryItem[] = []
+    let end = 0
+    for (const r of s.roots) {
+      if (r.item.duration <= 0) continue
+      if (r.pos > end) {
+        items.push(gapItem(r.pos - end))
+        end = r.pos
+      } else if (r.pos < end) {
+        notes.add('overlap', () => 'Some storyline clips overlapped; they were placed one after another.')
       }
-      at += item.duration
+      items.push(r.item)
+      end += r.item.duration
     }
+
+    // connected clips hang on the storyline item under their start
+    for (const c of s.conn) {
+      if (c.pos < 0) { notes.add('before-start', () => 'Clips that start before the timeline were left out.'); continue }
+      let total = items.reduce((n, i) => n + i.duration, 0)
+      if (c.pos >= total) {
+        const need = c.pos + c.clip.duration - total
+        const last = items.at(-1)
+        if (last?.kind === 'gap') last.duration += need
+        else items.push(gapItem(need))
+        total += need
+        notes.add('past-end', () => 'Connected clips past the end of the storyline were placed on a new gap.')
+      }
+      let at = 0
+      for (const item of items) {
+        if (c.pos < at + item.duration) {
+          item.connected.push({ ...c.clip, lane: c.lane, offset: c.pos - at })
+          break
+        }
+        at += item.duration
+      }
+    }
+
+    // cross dissolves: centred on an edit point between two clips
+    for (const t of s.transitions) {
+      const half = Math.round(t.duration / 2)
+      if (2 * half !== t.duration) notes.add('round-transition', () => 'Transition lengths were rounded to whole frames.')
+      const cut = t.offset + half
+      let at = 0
+      let k = -1
+      for (let i = 0; i < items.length - 1; i++) {
+        at += items[i].duration
+        if (at === cut) { k = i; break }
+      }
+      if (k < 0) { notes.add('tr-nocut', () => 'A cross dissolve that is not on an edit point was left out.'); continue }
+      const a = items[k]
+      const b = items[k + 1]
+      if (a.kind === 'gap' || b.kind === 'gap') { notes.add('tr-gap', () => 'A cross dissolve next to a gap was left out.'); continue }
+      if (half < 1 || 2 * half > Math.min(a.duration, b.duration)) { notes.add('tr-long', () => 'A cross dissolve longer than its clips was left out.'); continue }
+      items[k] = { ...a, transition: { kind: 'cross-dissolve', duration: 2 * half } }
+    }
+    return items
   }
 
-  // cross dissolves: centred on an edit point between two clips
-  for (const t of transitions) {
-    const half = Math.round(t.duration / 2)
-    if (2 * half !== t.duration) notes.add('round-transition', () => 'Transition lengths were rounded to whole frames.')
-    const cut = t.offset + half
-    let at = 0
-    let k = -1
-    for (let i = 0; i < items.length - 1; i++) {
-      at += items[i].duration
-      if (at === cut) { k = i; break }
-    }
-    if (k < 0) { notes.add('tr-nocut', () => 'A cross dissolve that is not on an edit point was left out.'); continue }
-    const a = items[k]
-    const b = items[k + 1]
-    if (a.kind === 'gap' || b.kind === 'gap') { notes.add('tr-gap', () => 'A cross dissolve next to a gap was left out.'); continue }
-    if (half < 1 || 2 * half > Math.min(a.duration, b.duration)) { notes.add('tr-long', () => 'A cross dissolve longer than its clips was left out.'); continue }
-    items[k] = { ...a, transition: { kind: 'cross-dissolve', duration: 2 * half } }
+  /** One storyline from a spine: read, then assembled. */
+  function readStory(spine: XNode, markers: boolean): StoryItem[] {
+    const s: Story = { roots: [], conn: [], transitions: [], markers: markers ? timelineMarkers : null }
+    walkSpine(spine, s, 0, 0, true)
+    return assemble(s)
   }
+
+  const compounds: Record<Id, Compound> = {}
+  const spine = sequence.kids.find(k => k.tag === 'spine')
+  const items = spine ? readStory(spine, true) : []
 
   const markerList: Marker[] = []
   const seen = new Set<number>()
-  for (const m of [...markers].sort((x, y) => x.frame - y.frame)) {
+  for (const m of [...timelineMarkers].sort((x, y) => x.frame - y.frame)) {
     if (seen.has(m.frame)) continue
     seen.add(m.frame)
     markerList.push({ id: newId(), frame: m.frame, name: m.name })
@@ -552,6 +777,8 @@ export function importProject(xml: string): FcpxmlImport {
     assets,
     storyline: items,
     markers: markerList,
+    ...(Object.keys(compounds).length && { compounds }),
+    ...(Object.keys(luts).length && { luts }),
   }
   return { project, wanted, notes: notes.list() }
 }
