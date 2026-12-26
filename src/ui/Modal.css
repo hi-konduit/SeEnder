@@ -1,0 +1,12 @@
+.modal-backdrop { position: fixed; inset: 0; z-index: 100; background: rgb(0 0 0 / 0.45); display: grid; place-items: center; }
+.modal { max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 6px 14px; border-bottom: 1px solid var(--line); }
+.modal-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.modal-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; overflow: auto; min-height: 0; }
+.modal-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.modal-foot .grow { flex: 1; min-width: 0; }
+.form-row { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 8px; }
+.form-row > label:first-child { color: var(--dim); }
+.note-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+.progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.progress > i { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
