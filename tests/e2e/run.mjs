@@ -22,8 +22,8 @@ function testPatterns() {
     execFileSync('ffmpeg', ['-v', 'error', '-y', ...args, file])
     return file
   }
-  const video = (name, source) => make(name, '-f', 'lavfi', '-i', `${source}=size=540x960:rate=30:duration=4`,
-    '-f', 'lavfi', '-i', 'sine=frequency=330:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
+  const video = (name, source) => make(name, '-f', 'lavfi', '-i', `${source}=size=540x960:rate=30`, 
+    '-f', 'lavfi', '-i', 'sine=frequency=330:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', '4')
   return [video('one.mp4', 'testsrc2'), video('two.mp4', 'smptebars'), video('three.mp4', 'mandelbrot'),
     make('voice.wav', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=5')]
 }
@@ -607,10 +607,290 @@ async function phoneTouch() {
   await context.close()
 }
 
+// ---------------------------------------------------------------- the Final Cut controls
+
+/** Keyframes, speed, colour, trim tool, compound clips and the clipboard, by mouse and keys. */
+async function controls() {
+  const { context, page, problems } = await openPage(1440, 900)
+  const shot = name => page.screenshot({ path: path.join(out, `ctl-${name}.png`) })
+  const key = k => page.keyboard.press(k)
+  const tile = f => page.locator('.tile', { hasText: path.basename(f) })
+  const clip = id => page.locator(`.tl-scroll [data-id="${id}"]`)
+  const story = () => page.evaluate(() => window.editor.getState().project.storyline)
+  const at = (i, fn) => page.evaluate(([i, fn]) => new Function('c', `return ${fn}`)(window.editor.getState().project.storyline[i]), [i, fn])
+  const steps = () => page.evaluate(() => window.editor.getState().past.length)
+  const seek = f => page.evaluate(f => window.editor.getState().seek(f), f)
+  const middle = async loc => { const b = await loc.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] }
+  const drag = async ([x, y], dx, dy = 0, during) => {
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 8 })
+    const seen = await during?.()
+    await page.mouse.up()
+    return seen
+  }
+  const pick = async i => { const b = await clip((await story())[i].id).boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2 - 8) }
+  const tab = name => page.locator('.inspector .tabs').getByRole('button', { name, exact: true }).click()
+  /** One Undo takes the last action back, and only that. */
+  const undoes = async (name, before) => {
+    await key('Control+z')
+    const now = JSON.stringify(await story())
+    check(`${name}: one undo step`, now === before)
+  }
+  const snap = async () => JSON.stringify(await story())
+
+  await importMedia(page, media)
+  for (const v of videos.slice(0, 2)) { await tile(v).click(); await key('e') }
+  await key('Home'); await tile(sound).click(); await key('q')
+  await key('Shift+Z')
+
+  // Keyframes.
+  await pick(0); await seek(0)
+  await page.getByRole('button', { name: 'Add Scale keyframe' }).click()
+  await seek(45)
+  let was = await snap()
+  await page.getByLabel('Scale', { exact: true }).fill('150'); await key('Enter')
+  check('keys: typing on an animated field adds a keyframe', await at(0, 'c.keys.scale.length') === 2 && await at(0, 'c.keys.scale[1].value') === 1.5)
+  check('keys: they show on the timeline', await page.locator('.tl-key:not([data-volume])').count() === 2)
+  check('keys: the diamond is filled on a keyframe', await page.locator('.diamond.on').count() === 1)
+  await page.getByLabel('Scale: way to the next keyframe').selectOption('hold')
+  check('keys: the way to the next one can be chosen', await at(0, 'c.keys.scale[1].ease') === 'hold')
+  await key('Control+z')
+  await undoes('keys: add', was)
+  await key('Control+Shift+z')
+  await page.getByRole('button', { name: 'Previous Scale keyframe' }).click()
+  check('keys: the arrow jumps to the previous one', (await state(page)).playhead === 0)
+  await shot('01-keyframes')
+  was = await snap()
+  await drag(await middle(page.locator('.tl-key[data-key="45"]')), 40)
+  check('keys: a diamond can be dragged', await at(0, 'c.keys.scale[1].at - c.start') > 45)
+  await undoes('keys: move', was)
+  await page.locator('.tl-key[data-key="45"]').click()
+  await key('Backspace')
+  check('keys: Delete takes the clicked keyframe, not the clip', await at(0, 'c.keys.scale.length') === 1 && (await story()).length === 2)
+  await undoes('keys: delete', was)
+  await page.locator('.tl-key[data-key="45"]').click({ button: 'right' })
+  await shot('02-key-menu')
+  await page.getByRole('menuitem', { name: 'Delete Keyframe' }).click()
+  check('keys: the menu deletes it too', await at(0, 'c.keys.scale.length') === 1)
+  await key('Control+z')
+  await page.locator('.inspector').getByRole('button', { name: 'Reset', exact: true }).click()
+  check('keys: Reset clears the animation', await at(0, '!c.keys && c.transform.scale === 1'))
+
+  // One-click moves.
+  await seek(20); was = await snap()
+  await page.getByRole('button', { name: 'Punch in' }).click()
+  check('punch in: 115% at the playhead', await at(0, 'c.keys.scale.map(k => k.value).join()') === '1,1.15')
+  await undoes('punch in', was)
+  await page.getByRole('button', { name: 'Slow zoom' }).click()
+  check('slow zoom: 100 to 110% over the clip', Math.abs(await at(0, 'c.keys.scale[1].value') - 1.1) < 1e-9)
+  await undoes('slow zoom', was)
+
+  // Speed.
+  const length = await at(0, 'c.duration')
+  await key('Control+r')
+  await page.getByRole('menu', { name: 'Speed' }).waitFor()
+  await shot('03-speed-menu')
+  await page.getByRole('menuitemcheckbox', { name: '50%' }).click()
+  check('speed: the menu makes slow motion', Math.abs(await at(0, 'c.duration') - length * 2) <= 1, `${length} to ${await at(0, 'c.duration')}`)
+  check('speed: an orange bar says 50%', (await page.locator('.tl-speed .slow').innerText()) === '50%')
+  await undoes('speed: menu', was)
+  await key('Control+Shift+z')
+  await key('Shift+Z')
+  await page.waitForTimeout(600)
+  const slow = await snap()
+  await drag(await middle(page.locator('[data-stretch]')), -(await clip((await story())[0].id).boundingBox()).width * 0.75)
+  check('speed: dragging the end of the bar makes it faster', await at(0, 'c.duration') < length && await page.locator('.tl-speed .fast').count() === 1,
+    `${await at(0, 'c.duration')} frames, ${await page.locator('.tl-speed').innerText()}`)
+  await undoes('speed: drag', slow)
+  await seek(30); was = await snap()
+  await key('Shift+H')
+  check('speed: Shift+H holds the frame for 2 s', await page.locator('.tl-speed .hold').count() === 1)
+  await shot('04-speed-bar')
+  await undoes('speed: hold', was)
+  await page.getByRole('button', { name: 'Ramp to slow' }).click()
+  check('speed: a ramp shows its stretches', await page.locator('.tl-speed span').count() > 3)
+  await page.waitForTimeout(600)
+  await shot('04b-ramp')
+  await page.getByRole('button', { name: 'Reverse' }).click()
+  await page.getByRole('button', { name: 'Reset speed' }).click()
+  check('speed: Reset brings the clip back', await at(0, '!c.retime') && await page.locator('.tl-speed').count() === 0)
+
+  // Colour: a drag of the slider is live and one step.
+  await tab('Colour')
+  const slider = page.getByRole('slider', { name: 'Exposure' })
+  was = await snap()
+  let box = await slider.boundingBox()
+  const live = await drag([box.x + box.width / 2, box.y + box.height / 2], box.width * 0.25, 0, () => at(0, 'c.color?.exposure'))
+  check('colour: the value changes while the slider moves', live > 0.5, live)
+  await undoes('colour', was)
+  await key('Control+Shift+z')
+  await slider.dblclick({ position: { x: box.width * 0.8, y: box.height / 2 } })
+  check('colour: double-click resets one slider', await at(0, '!c.color'))
+  await drag([box.x + box.width / 2, box.y + box.height / 2], box.width * 0.2)
+  await page.getByRole('button', { name: 'Copy grade' }).click()
+  await page.getByRole('button', { name: 'Dismiss message' }).click()
+  await pick(1); await page.getByRole('button', { name: 'Paste grade' }).click()
+  check('colour: the grade pastes to another clip', await at(1, 'c.color?.exposure') === await at(0, 'c.color.exposure'))
+  await shot('05-colour')
+
+  // Trim tool. Both clips get spare source on both sides of the cut first.
+  await page.evaluate(async () => {
+    const ops = await import('/src/core/ops.ts')
+    const e = window.editor.getState()
+    const [a, b] = e.project.storyline
+    e.edit(p => ops.trimClip(ops.trimClip(ops.trimClip(p, a.id, 'start', 20), a.id, 'end', -20), b.id, 'start', 30))
+  })
+  await key('Shift+Z'); await key('t')
+  await page.waitForTimeout(600)
+  let [a, b] = await story()
+  box = await clip(a.id).boundingBox()
+  was = await snap()
+  let total = (await state(page)).total
+  const tip = await drag([box.x + box.width - 3, box.y + 40], 24, 0, async () => { await shot('06-roll'); return page.locator('.tl-tip').innerText() })
+  check('roll: dragging a cut moves it and keeps the length', await at(0, 'c.duration') > a.duration && (await state(page)).total === total, tip)
+  check('roll: the frames moved are shown', /^Roll \+\d+ frames$/.test(tip), tip)
+  await undoes('roll', was)
+  const start = await at(0, 'c.start')
+  await drag([box.x + box.width / 2, box.y + 40], -20)
+  check('slip: dragging the middle shows a later part, in place', await at(0, 'c.start') > start && await at(0, 'c.duration') === a.duration)
+  await undoes('slip', was)
+  const red = await drag([box.x + box.width / 2, box.y + 40], -900, 0, async () => { await shot('07-slip-limit'); return page.locator('.tl-clip.limit-both').count() })
+  check('slip: a red edge where the source runs out', red === 1)
+  await key('Control+z')
+  await clip(a.id).click({ position: { x: box.width / 2, y: 40 } })
+  await key('Period')
+  check('slip: the period key nudges it', await at(0, 'c.start') === start - 1)
+  await key('Control+z')
+  await page.mouse.click(box.x + box.width - 3, box.y + 40)
+  await key('Shift+Period')
+  check('roll: Shift+period nudges the chosen cut 10 frames', await at(0, 'c.duration') === a.duration + 10 && (await state(page)).total === total)
+  await key('Control+z')
+  await key('a')
+  await drag([box.x + box.width - 3, box.y + 40], -20)
+  check('trim: with the select tool an edge ripples', (await state(page)).total < total)
+  await key('Control+z')
+
+  // Compound clips.
+  await pick(0)
+  box = await clip(b.id).boundingBox()
+  await page.keyboard.down('Shift'); await page.mouse.click(box.x + box.width / 2, box.y + 40); await page.keyboard.up('Shift')
+  was = await snap(); total = (await state(page)).total
+  await key('Alt+g')
+  let now = await story()
+  check('compound: Alt+G makes one clip of two', now.length === 1 && now[0].kind === 'compound' && (await state(page)).total === total)
+  check('compound: name and icon on the timeline', await page.locator('.tl-compound .tl-name svg').count() === 1 && /Compound Clip/.test(await page.locator('.tl-compound .tl-name').innerText()))
+  await tab('Info')
+  await page.getByLabel('Compound clip name').fill('Opening'); await key('Enter')
+  check('compound: it can be renamed', (await story())[0].name === 'Opening')
+  await shot('08-compound')
+  await key('Control+z')
+  await key('Control+Shift+G')
+  now = await story()
+  check('compound: Shift+Ctrl+G breaks it apart', now.length === 2 && now.every(c => c.kind === 'media') && (await state(page)).total === total)
+  await key('Control+z')
+  check('compound: break apart is one undo step', (await story()).length === 1)
+  await undoes('compound', was)
+
+  // Copy, cut, paste, duplicate, with the keys and the menu.
+  await pick(0)
+  was = await snap()
+  await key('Control+c'); await key('End'); await key('Control+v')
+  now = await story()
+  const ids = now.flatMap(c => [c.id, ...c.connected.map(k => k.id)])
+  check('paste: a copy with its own ids', now.length === 3 && new Set(ids).size === ids.length)
+  await undoes('paste', was)
+  // The view followed the playhead to the end: show the whole film again.
+  await key('Shift+Z'); await page.waitForTimeout(400)
+  await pick(0); await key('Control+x')
+  check('cut: takes the clip out', (await story()).length === 1)
+  await key('Home'); await key('Control+v')
+  check('cut: and paste puts it back', (await story()).length === 2)
+  await key('Control+z'); await key('Control+z')
+  await pick(0); await key('Control+d')
+  check('duplicate: Ctrl+D puts a copy after it', (await story()).length === 3 && (await story())[1].duration === a.duration)
+  await undoes('duplicate', was)
+  await pick(0); await key('v')
+  check('V switches a clip off', await at(0, '!c.enabled'))
+  await key('v')
+  box = await clip((await story())[1].id).boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + 40, { button: 'right' })
+  await shot('09-clip-menu')
+  check('menu: right click selects and offers the edits', await page.getByRole('menuitem', { name: /New Compound Clip|Replace with Gap|Speed|Disable|Cut|Delete/ }).count() >= 6)
+  await page.getByRole('menuitem', { name: 'Replace with Gap' }).click()
+  check('menu: replace with gap', (await story())[1].kind === 'gap')
+  await key('Control+z')
+
+  // The volume line of the music.
+  const music = (await story())[0].connected[0].id
+  const level = () => page.evaluate(() => window.editor.getState().project.storyline[0].connected[0])
+  await clip(music).click({ position: { x: 60, y: 8 } })
+  await tab('Audio')
+  const line = page.locator('.tl-volume .seen')
+  box = await line.boundingBox()
+  was = await snap()
+  await page.keyboard.down('Alt'); await page.mouse.click(box.x + box.width * 0.5, box.y); await page.keyboard.up('Alt')
+  check('volume: Alt-click adds a point', (await level()).keys?.volumeDb.length === 1)
+  await undoes('volume: add', was)
+  await drag([box.x + box.width * 0.3, box.y], 0, 10)
+  check('volume: dragging the line turns it down', (await level()).volumeDb < 0, `${(await level()).volumeDb} dB`)
+  await undoes('volume: drag', was)
+  await page.getByLabel('EQ preset').selectOption('voice')
+  check('sound: an EQ preset is set', (await level()).eq === 'voice')
+  await page.getByRole('button', { name: 'Duck under voices' }).click()
+  const said = await page.locator('.notice').innerText().catch(() => '')
+  const ducked = !!(await level()).keys?.volumeDb
+  check('sound: ducking turns down, or says why not', ducked || /voice|measured/.test(said), ducked ? 'ducked' : said.trim())
+  await shot('10-sound')
+  check('controls: nothing overflows at 1440', await noOverflow(page))
+  check('controls: no errors on the page', !problems.length, problems.join(' | '))
+  await context.close()
+}
+
+/** The same controls on a phone's width: the inspector is a drawer. */
+async function controlsNarrow() {
+  const { context, page, problems } = await openPage(390, 844)
+  const shot = name => page.screenshot({ path: path.join(out, `ctl-390-${name}.png`) })
+  await importMedia(page, media)
+  await page.getByRole('button', { name: 'Media browser' }).click()
+  await page.locator('.tile', { hasText: path.basename(videos[0]) }).click()
+  await page.getByRole('button', { name: /^Append/ }).click()
+  await page.getByRole('button', { name: 'Close browser' }).click()
+  await page.keyboard.press('Shift+Z')
+  const id = (await state(page)).clips[0].id
+  const clip = page.locator(`.tl-scroll [data-id="${id}"]`)
+  await clip.click({ position: { x: 60, y: 40 } })
+  await page.keyboard.press('Control+r')
+  await page.getByRole('menuitemcheckbox', { name: '50%' }).click()
+  await page.keyboard.press('Shift+Z')
+  await page.waitForTimeout(800)
+  await shot('speed-bar')
+  await clip.click({ button: 'right', position: { x: 60, y: 40 } })
+  await shot('menu')
+  const inside = sel => page.locator(sel).evaluate(e => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight })
+  check('390: the menu is whole', await inside('.clip-menu'))
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Inspector', exact: true }).click()
+  const fits = () => page.locator('.inspector .pane').evaluate(e => e.scrollWidth <= e.clientWidth)
+  for (const name of ['Video', 'Colour', 'Audio']) {
+    await page.locator('.inspector .tabs').getByRole('button', { name, exact: true }).click()
+    if (name === 'Video') await page.getByRole('button', { name: 'Add Scale keyframe' }).click()
+    check(`390: the ${name} pane fits sideways`, await fits())
+    await shot(name.toLowerCase())
+    await page.locator('.inspector .pane').evaluate(e => { e.scrollTop = e.scrollHeight })
+    await shot(`${name.toLowerCase()}-end`)
+  }
+  check('390: nothing overflows', await noOverflow(page))
+  check('390 controls: no errors on the page', !problems.length, problems.join(' | '))
+  await context.close()
+}
+
 const run = (name, job) => job().catch(e => check(`${name} ran to the end`, false, e.message.split('\n').slice(0, 6).join(' ')))
 try {
   await Promise.all([run('desktop', desktop), run('tablet', () => narrow(820, 1100)), run('phone', () => narrow(390, 844))])
   await run('library', library)
+  await run('controls', controls)
+  await run('controls 390', controlsNarrow)
   await run('phone touch', phoneTouch)
 } finally {
   await browser.close()

@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import * as ops from '../core/ops'
 import { useEditor, type Tool } from '../core/store'
 import { timecode } from '../core/time'
+import { useControls } from '../ui/controlState'
 import { sliderToZoom, zoomToSlider } from './math'
 import { isMac, toggleDissolve } from './shortcuts'
 
@@ -48,6 +49,15 @@ export function Header({ onZoom, onFit, notice, least }: Props) {
       <button title={`Cross dissolve (${isMac ? 'Option' : 'Alt'}+T)`} aria-label="Cross dissolve"
         onClick={e => { toggleDissolve(notice); e.currentTarget.blur() }}>
         <Icon d="M1 3l7 5-7 5zM15 3v10L8 8z" />
+      </button>
+      <button title={`Speed (${isMac ? 'Command' : 'Ctrl'}+R)`} aria-label="Speed menu" aria-haspopup="menu"
+        onClick={e => {
+          const r = e.currentTarget.getBoundingClientRect()
+          e.currentTarget.blur()
+          if (!useEditor.getState().selection.length) return notice('Select a clip to change its speed')
+          useControls.setState({ menu: { kind: 'speed', x: r.left, y: r.bottom + 2 } })
+        }}>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M2.500 12.500a6 6 0 1 1 11 0M8 9.500L11 6" /></svg>
       </button>
       <span className="tl-rate">{rate && rate !== 1 ? `${rate}×` : ''}</span>
       <Title />

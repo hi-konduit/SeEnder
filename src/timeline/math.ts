@@ -1,5 +1,7 @@
 /** The timeline's arithmetic: where things are, where a drag lands, what snaps. No DOM, so it is all tested. */
+import { rollEdit, slipClip } from '../core/craft'
 import * as ops from '../core/ops'
+import { localFrames } from '../core/retime'
 import type { Clip, Id, Project, StoryItem } from '../core/types'
 
 /** Empty pixels before frame 0. */
@@ -137,13 +139,40 @@ export function trimDrag(base: Project, id: Id, edge: 'start' | 'end', delta: nu
   const before = ops.findPlaced(base, id)!.clip
   const change = (ops.findPlaced(project, id)?.clip.duration ?? before.duration) - before.duration
   const moved = edge === 'end' ? change : -change
-  const asset = before.assetId ? base.assets[before.assetId] : undefined
+  const total = localFrames(base, before)
   let limit = false
-  if (asset && asset.kind !== 'image' && moved !== delta) {
-    limit = edge === 'end' ? delta > 0 && before.start + before.duration + moved >= ops.assetFrames(asset, base.settings.fps)
-      : delta < 0 && before.start + moved <= 0
+  if (total !== Infinity && moved !== delta) {
+    limit = edge === 'end' ? delta > 0 && before.start + before.duration + moved >= total : delta < 0 && before.start + moved <= 0
   }
   return { project, delta: moved, change, limit }
+}
+
+/**
+ * A drag with the trim tool: roll the cut after clip `id`, or slip `id`. `delta` is how far the pointer moved, in frames.
+ * Slipping drags the film itself, so a drag to the right shows an earlier part.
+ */
+export function toolDrag(base: Project, id: Id, mode: 'roll' | 'slip', delta: number): Trim {
+  const project = mode === 'roll' ? rollEdit(base, id, delta) : slipClip(base, id, -delta)
+  const was = ops.findPlaced(base, id)!.clip, is = ops.findPlaced(project, id)?.clip ?? was
+  const moved = mode === 'roll' ? is.duration - was.duration : was.start - is.start
+  return { project, delta: moved, change: moved, limit: moved !== delta }
+}
+
+/** Comma and period on the chosen edit. */
+export const nudgeEdge = (p: Project, e: { id: Id; edge: 'start' | 'end'; mode?: 'roll' | 'slip' }, by: number) =>
+  e.mode ? toolDrag(p, e.id, e.mode, by).project : ops.trimClip(p, e.id, e.edge, by)
+
+/** The storyline clip whose end is the cut on this side of `id`: what the trim tool rolls there. Null when there is no cut. */
+export function cutAt(p: Project, id: Id, side: 'start' | 'end'): Id | null {
+  const i = p.storyline.findIndex(x => x.id === id)
+  if (i < 0 || !p.storyline[side === 'start' ? i - 1 : i + 1]) return null
+  return p.storyline[side === 'start' ? i - 1 : i].id
+}
+
+/** Whether there is another part of the source to slip to. */
+export function canSlip(p: Project, c: Clip): boolean {
+  const total = localFrames(p, c)
+  return total !== Infinity && total > c.duration
 }
 
 /** Frames a trimmed edge may snap to: nothing that moves along with the trim. */
@@ -202,7 +231,8 @@ const fresh = <T extends Clip>(c: T): T => {
 
 /** Cmd+V inserts into the storyline at the playhead (sound stays connected); Option+V connects everything there. */
 export function paste(p: Project, copied: Copied[], frame: number, connected: boolean): Pasted {
-  const usable = copied.filter(c => !c.clip.assetId || p.assets[c.clip.assetId])
+  // Media and compound clips belong to their project: what another one does not have cannot be pasted into it.
+  const usable = copied.filter(c => (!c.clip.assetId || p.assets[c.clip.assetId]) && (!c.clip.compoundId || p.compounds?.[c.clip.compoundId]))
   const all = usable.map(c => ({ ...c, clip: fresh(c.clip) }))
   if (!all.length) return { project: p, ids: [], end: frame }
   const story = connected ? [] : all.filter(c => !(c.lane !== 0 && ops.isSound(p, c.clip)))
