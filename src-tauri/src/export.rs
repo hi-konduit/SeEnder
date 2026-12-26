@@ -89,7 +89,7 @@ pub struct Layer {
     pub inner: Vec<Layer>,
 }
 fn one() -> f64 { 1.0 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Sound {
     pub file: usize,
@@ -97,6 +97,32 @@ pub struct Sound {
     pub to: f64,
     pub source: f64,
     pub level: f64,
+    pub fade_in: [f64; 2],
+    pub fade_out: [f64; 2],
+    pub cross_in: [f64; 2],
+    pub cross_out: [f64; 2],
+    #[serde(default)]
+    pub keys: Vec<Key>,
+    /// Seconds of file per second of film, below 0 backwards.
+    pub rate: Option<f64>,
+    #[serde(default)]
+    pub keep_pitch: bool,
+    /// Biquad sections b0 b1 b2 a1 a2, run one after another.
+    #[serde(default)]
+    pub eq: Vec<[f64; 5]>,
+    /// Envelopes on top of its own.
+    #[serde(default)]
+    pub outer: Vec<Envelope>,
+}
+/// A volume keyframe: seconds on the timeline, dB, and the way to the next one.
+#[derive(Deserialize)]
+pub struct Key { pub at: f64, pub value: f64, pub ease: String }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Envelope {
+    pub level: f64,
+    #[serde(default)]
+    pub keys: Vec<Key>,
     pub fade_in: [f64; 2],
     pub fade_out: [f64; 2],
     pub cross_in: [f64; 2],
@@ -430,25 +456,68 @@ fn graph(plan: &Plan, facts: &[Facts], segment: &Segment) -> Result<Graph> {
 
 // ---- sound -----------------------------------------------------------------------------------------------------------
 
-/// gainAt() of src/media/sound.ts as an FFmpeg expression of `t`, the seconds since `start`.
-fn gain(s: &Sound, start: f64) -> String {
-    let ramp = |[from, length]: [f64; 2]| format!("clip((t+{:.9})/{length:.9},0,1)", start - from);
-    let mut g = format!("{}", s.level);
-    if s.fade_in[1] > 0.0 { let _ = write!(g, "*{}", ramp(s.fade_in)); }
-    if s.fade_out[1] > 0.0 { let _ = write!(g, "*(1-{})", ramp(s.fade_out)); }
-    if s.cross_in[1] > 0.0 { let _ = write!(g, "*sin({}*PI/2)", ramp(s.cross_in)); }
-    if s.cross_out[1] > 0.0 { let _ = write!(g, "*cos({}*PI/2)", ramp(s.cross_out)); }
+/// keyValue() of src/core/animate.ts.
+fn key_value(keys: &[Key], at: f64) -> f64 {
+    let i = keys.partition_point(|k| k.at <= at);
+    if i == 0 { return keys[0].value }
+    let a = &keys[i - 1];
+    let Some(b) = keys.get(i) else { return a.value };
+    if a.ease == "hold" { return a.value }
+    let t = (at - a.at) / (b.at - a.at);
+    a.value + (b.value - a.value) * if a.ease == "smooth" { t * t * (3.0 - 2.0 * t) } else { t }
+}
+
+/// envelopeAt() of src/media/sound.ts.
+fn envelope(level: f64, keys: &[Key], [fade_in, fade_out, cross_in, cross_out]: [[f64; 2]; 4], t: f64) -> f64 {
+    let ramp = |[from, length]: [f64; 2]| ((t - from) / length).clamp(0.0, 1.0);
+    let mut g = level;
+    if !keys.is_empty() {
+        let db = key_value(keys, t);
+        g = if db <= -96.0 { 0.0 } else { 10f64.powf(db / 20.0) };
+    }
+    if fade_in[1] > 0.0 { g *= ramp(fade_in) }
+    if fade_out[1] > 0.0 { g *= 1.0 - ramp(fade_out) }
+    if cross_in[1] > 0.0 { g *= (ramp(cross_in) * std::f64::consts::FRAC_PI_2).sin() }
+    if cross_out[1] > 0.0 { g *= (ramp(cross_out) * std::f64::consts::FRAC_PI_2).cos() }
     g
+}
+
+/// gainAt() of src/media/sound.ts: how loud a sound is at `t` seconds of the film.
+fn gain(s: &Sound, t: f64) -> f64 {
+    let own = envelope(s.level, &s.keys, [s.fade_in, s.fade_out, s.cross_in, s.cross_out], t);
+    s.outer.iter().fold(own, |g, e| g * envelope(e.level, &e.keys, [e.fade_in, e.fade_out, e.cross_in, e.cross_out], t))
+}
+
+fn steady(s: &Sound) -> bool {
+    s.keys.is_empty() && s.outer.is_empty() && [s.fade_in, s.fade_out, s.cross_in, s.cross_out].iter().all(|r| r[1] <= 0.0)
+}
+
+/// The filters that take a stretch of the file, already at RATE and the right way round, to another speed.
+fn speed_filters(speed: f64, keep_pitch: bool) -> String {
+    if speed == 1.0 { return String::new() }
+    // Like a tape: the same samples, played faster or slower.
+    if !keep_pitch { return format!(",asetrate={},aresample={RATE}", (RATE as f64 * speed).round() as u64) }
+    // atempo only blends between half and double speed, so more than that takes several in a row.
+    let mut left = speed;
+    let mut chain = String::new();
+    while !(0.5..=2.0).contains(&left) {
+        let step: f64 = if left > 2.0 { 2.0 } else { 0.5 };
+        let _ = write!(chain, ",atempo={step}");
+        left /= step;
+    }
+    let _ = write!(chain, ",atempo={left}");
+    chain
 }
 
 fn samples(seconds: f64) -> u64 { (seconds * RATE as f64).round().max(0.0) as u64 }
 
-/// The stretch of the timeline [from, to) in samples: inputs and filter graph.
-fn sound_graph(plan: &Plan, facts: &[Facts], sounds: &[&Sound], from: u64, to: u64) -> Result<Graph> {
+/// The stretch of the timeline [from, to) in samples: inputs and filter graph. Volumes that change are written to
+/// files in `dir`, one number per sample, and multiplied in: sample exact and the same curves as in the viewer.
+fn sound_graph(plan: &Plan, facts: &[Facts], sounds: &[&Sound], from: u64, to: u64, dir: &Path) -> Result<Graph> {
     let mut g = Graph { inputs: Vec::new(), filters: String::new(), commands: Vec::new() };
     let _ = writeln!(g.filters, "anullsrc=r={RATE}:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample={}[quiet];", to - from);
     let mut mixed = String::from("[quiet]");
-    let mut used = 0;
+    let (mut used, mut inputs) = (0, 0);
     for s in sounds {
         let first = from.max(samples(s.from));
         let last = to.min(samples(s.to));
@@ -457,31 +526,53 @@ fn sound_graph(plan: &Plan, facts: &[Facts], sounds: &[&Sound], from: u64, to: u
         let f = &facts[s.file];
         let i = used;
         used += 1;
-        // Seconds into the file at the first sample wanted here.
-        let at = s.source + (first as f64 / RATE as f64 - s.from);
+        let speed = s.rate.unwrap_or(1.0);
+        let k = speed.abs();
+        // Where processing starts, at or before the first sample wanted. atempo places its pieces from where it began,
+        // so it begins where the sound does, however the film is cut into stretches. Filters need a moment to settle.
+        let begin = if s.keep_pitch && k != 1.0 { samples(s.from).min(first) }
+            else if !s.eq.is_empty() { first - (first - samples(s.from).min(first)).min(RATE / 4) }
+            else { first };
+        let (lead, length) = (first - begin, last - begin);
+        // Seconds into this sound, and into the file, there.
+        let into = begin as f64 / RATE as f64 - s.from;
+        let here = s.source + speed * into;
+        // The stretch of the file needed: a little more than plays at another speed, for what the filters hold back.
+        let span = if speed == 1.0 { length } else { samples((length as f64 / RATE as f64 + 0.2) * k) };
+        let at = if speed < 0.0 { here - span as f64 / RATE as f64 } else { here };
         let seek = (at - 0.5).max(0.0);
         if seek > 0.0 { g.inputs.extend(["-ss".into(), format!("{seek:.6}").into()]) }
-        let length = last - first;
-        g.inputs.extend(["-t".into(), format!("{:.6}", at - seek + length as f64 / RATE as f64 + 1.0).into(), "-i".into(), file_arg(&input.path)]);
+        g.inputs.extend(["-t".into(), format!("{:.6}", at - seek + span as f64 / RATE as f64 + 1.0).into(), "-i".into(), file_arg(&input.path)]);
+        let source = inputs;
+        inputs += 1;
         let stereo = match f.channels {
             1 => "c0=c0|c1=c0",
             // Surround: the centre channel carries the voices.
             5.. => "c0=c0+0.707*c2|c1=c1+0.707*c2",
             _ => "c0=c0|c1=c1",
         };
-        let start = first as f64 / RATE as f64;
-        let level = if s.fade_in[1] > 0.0 || s.fade_out[1] > 0.0 || s.cross_in[1] > 0.0 || s.cross_out[1] > 0.0 {
-            let g = gain(s, start);
-            format!("aeval=exprs='val(0)*{g}|val(1)*{g}':c=same")
-        } else {
-            format!("volume={}:precision=float", s.level)
-        };
-        let _ = writeln!(
+        let _ = write!(
             g.filters,
-            "[{i}:a:0]asetpts=PTS-({origin})/TB,aresample={RATE}:async=1:first_pts=0,pan=stereo|{stereo},aformat=sample_fmts=fltp,apad,atrim=end_sample={length},asetpts=N/SR/TB,{level},adelay=delays={delay}S:all=1[s{i}];",
+            "[{source}:a:0]asetpts=PTS-({origin})/TB,aresample={RATE}:async=1:first_pts=0,pan=stereo|{stereo},aformat=sample_fmts=fltp,apad,atrim=end_sample={span},asetpts=N/SR/TB",
             origin = f.origin + at,
-            delay = first - from,
         );
+        if speed < 0.0 { g.filters.push_str(",areverse") }
+        // Another speed or direction was given more of the file than it plays: cut to what the film needs.
+        if speed != 1.0 { let _ = write!(g.filters, "{},asetpts=N/SR/TB,apad,atrim=end_sample={length}", speed_filters(k, s.keep_pitch)); }
+        for [b0, b1, b2, a1, a2] in &s.eq { let _ = write!(g.filters, ",biquad=b0={b0}:b1={b1}:b2={b2}:a0=1:a1={a1}:a2={a2}"); }
+        if lead > 0 { let _ = write!(g.filters, ",atrim=start_sample={lead}"); }
+        g.filters.push_str(",asetpts=N/SR/TB");
+        let delay = first - from;
+        if steady(s) {
+            let _ = writeln!(g.filters, ",volume={}:precision=float,adelay=delays={delay}S:all=1[s{i}];", s.level);
+        } else {
+            let curve: Vec<u8> = (first..last).flat_map(|n| (gain(s, n as f64 / RATE as f64) as f32).to_le_bytes()).collect();
+            let name = format!("gain{i}.raw");
+            fs::write(dir.join(&name), curve).map_err(text)?;
+            g.inputs.extend(["-f".into(), "f32le".into(), "-ar".into(), "48000".into(), "-ac".into(), "1".into(), "-i".into(), name.into()]);
+            let _ = writeln!(g.filters, "[x{i}];\n[{inputs}:a]asetpts=N/SR/TB,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp[g{i}];\n[x{i}][g{i}]amultiply,adelay=delays={delay}S:all=1[s{i}];");
+            inputs += 1;
+        }
         let _ = write!(mixed, "[s{i}]");
     }
     if used == 0 {
@@ -624,7 +715,7 @@ fn mix_sound(plan: &Plan, facts: &[Facts], dir: &Path, cancel: &AtomicBool, prog
     let mixed = dir.join("sound.raw");
     let mut out = fs::File::create(&mixed).map_err(text)?;
     for (from, to, sounds) in stretches(&plan.sounds, total) {
-        let g = sound_graph(plan, facts, &sounds, from, to)?;
+        let g = sound_graph(plan, facts, &sounds, from, to, dir)?;
         let part = dir.join("part.raw");
         let log = dir.join("sound.log");
         let child = prepare(dir, &g)?
@@ -849,3 +940,5 @@ pub fn export_cancel(exports: State<Exports>, job: u64) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod sound_tests;
