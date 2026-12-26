@@ -293,7 +293,7 @@ export function exportProject(p: Project, src: (a: Asset) => string = defaultSrc
       fadeIn > 0 ? `<fadeIn type="linear" duration="${T(fadeIn)}"/>` : '',
       fadeOut > 0 ? `<fadeOut type="linear" duration="${T(fadeOut)}"/>` : '',
     ]
-    const keys = keyed ? keyframeXml(c, [prop], ([v]) => fmt(v)) : ''
+    const keys = keyed ? keyframeXml(c, [prop], ([v]) => (prop === 'volumeDb' ? `${fmt(v)}dB` : fmt(v))) : ''
     return param('amount', [...fadeKids, keys].filter(Boolean).join('\n'))
   }
 
