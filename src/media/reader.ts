@@ -1,0 +1,66 @@
+/**
+ * Decoded frames of one video, as the compositor asks for them. Going forward it keeps one decoder running;
+ * anything else (a seek, backwards) starts again at the key frame before.
+ */
+import { VideoSampleSink, type InputVideoTrack, type VideoSample } from 'mediabunny'
+
+/** Further ahead than this it is quicker to seek than to decode up to it. */
+const RUN_ON = 1
+
+export class VideoReader {
+  private sink: VideoSampleSink
+  private frames?: AsyncGenerator<VideoSample, void, unknown>
+  private current: VideoSample | null = null
+  private next: VideoSample | null = null
+  private busy: Promise<unknown> = Promise.resolve()
+
+  constructor(track: InputVideoTrack) {
+    this.sink = new VideoSampleSink(track)
+  }
+
+  /** The frame shown at this time of the file. It belongs to the reader and stays good until the next call. */
+  frameAt(time: number): Promise<VideoSample | null> {
+    const result = this.busy.then(() => this.read(time))
+    this.busy = result.catch(() => {})
+    return result
+  }
+
+  private async pull() {
+    const step = await this.frames!.next()
+    return step.done ? null : step.value
+  }
+
+  private async read(time: number) {
+    // Half a millisecond of give, so that rounding never picks the frame before.
+    const t = time + 0.0005
+    if (!this.current || t < this.current.timestamp || t > this.current.timestamp + RUN_ON) {
+      await this.stop()
+      this.frames = this.sink.samples(t)
+      this.current = await this.pull()
+      if (!this.current) {
+        // Past the last frame: hold it.
+        await this.stop()
+        return (this.current = await this.sink.getSample(t))
+      }
+      this.next = await this.pull()
+    }
+    while (this.next && this.next.timestamp <= t) {
+      this.current.close()
+      this.current = this.next
+      this.next = await this.pull()
+    }
+    return this.current
+  }
+
+  private async stop() {
+    this.current?.close()
+    this.next?.close()
+    this.current = this.next = null
+    await this.frames?.return()
+    this.frames = undefined
+  }
+
+  dispose() {
+    this.busy = this.busy.then(() => this.stop()).catch(() => {})
+  }
+}
