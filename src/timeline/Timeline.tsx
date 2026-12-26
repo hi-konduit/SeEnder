@@ -3,16 +3,21 @@
  * it was when the drag began, and writes that edit once on release. So a drag is one undo step and Escape just drops it.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { setKey, stretchClip } from '../core/craft'
 import * as ops from '../core/ops'
+import { valueAt } from '../core/animate'
 import { useEditor } from '../core/store'
 import { fpsOf, timecode } from '../core/time'
 import type { Id, Project } from '../core/types'
 import { useRetention } from '../retention'
+import { clipRate, localAt, moveKeys, MAX_DB, MIN_DB, speedLabel, VIDEO_PROPS } from '../ui/controls'
+import { useControls, type KeyPick } from '../ui/controlState'
+import { ClipMenu } from './ClipMenu'
 import { ClipView } from './ClipView'
 import { Header } from './Header'
 import {
   DOWN_H, PAD, SNAP_PX, STORY_H, clampLane, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
-  storyIndexFor, trimSnapPoints, xOf, type Layout,
+  storyIndexFor, trimSnapPoints, xOf, type Layout, canSlip, cutAt, toolDrag,
 } from './math'
 import { drawRuler } from './ruler'
 import { useShortcuts, type Commands, type Edge } from './shortcuts'
@@ -28,7 +33,7 @@ interface Preview {
   ids: Id[]
   layout: Layout
   snap: number | null
-  trim?: { id: Id; edge: 'start' | 'end'; limit: boolean }
+  trim?: { id: Id; edge: 'start' | 'end'; limit: boolean; mode?: 'roll' | 'slip' }
 }
 
 interface Pointer { clientX: number; clientY: number }
@@ -39,6 +44,7 @@ export function Timeline() {
   const tool = useEditor(s => s.tool)
   const ppf = useEditor(s => s.pxPerFrame)
   const report = useRetention()
+  const picked = useControls(s => s.key)
 
   const body = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -183,11 +189,19 @@ export function Timeline() {
     sc.scrollLeft = 0
   }, [fitZoom])
 
+  /** The speed menu under the selected clip. */
+  const speedMenu = useCallback(() => {
+    const id = useEditor.getState().selection[0]
+    const r = (scroller.current!.querySelector(`[data-id="${id}"]`) ?? scroller.current!).getBoundingClientRect()
+    useControls.setState({ menu: { kind: 'speed', x: Math.max(8, r.left), y: r.top } })
+  }, [])
+
   const commands = useMemo<Commands>(() => ({
+    speedMenu,
     dragging: () => !!drag.current,
     zoomBy: f => zoomTo(useEditor.getState().pxPerFrame * f),
     fit, edge: edgeRef, setEdge, notice: setNotice,
-  }), [zoomTo, fit, setEdge])
+  }), [zoomTo, fit, setEdge, speedMenu])
   useShortcuts(commands)
 
   useEffect(() => {
@@ -306,7 +320,13 @@ export function Timeline() {
       if (id) s.edit(p => ops.blade(p, at.frame, id))
       return
     }
+    useControls.setState({ key: null })
     if (!found || !id) return startBox(e, at, additive)
+
+    const key = target.closest<HTMLElement>('[data-key]')
+    if (key) return startKey(e, id, Number(key.dataset.key), key.dataset.volume !== undefined)
+    if (target.closest('[data-vol]') && !additive) return startVolume(e, at, id)
+    if (target.closest('[data-stretch]') && !additive) return startStretch(e, at, id)
 
     const fade = target.closest<HTMLElement>('[data-fade]')?.dataset.fade
     if (fade && !additive) return startFade(e, id, fade as 'fadeIn' | 'fadeOut')
@@ -314,8 +334,141 @@ export function Timeline() {
     const clipEl = target.closest<HTMLElement>('.tl-clip')!.getBoundingClientRect()
     const grip = Math.min(s.tool === 'trim' ? 14 : 7, clipEl.width / 3)
     const side = e.clientX - clipEl.left <= grip ? 'start' : clipEl.right - e.clientX <= grip ? 'end' : null
+    if (s.tool === 'trim' && !additive) {
+      const cut = side && cutAt(s.project, id, side)
+      if (cut) return startTool(e, at, cut, 'roll')
+      if (!side && canSlip(s.project, found.clip)) return startTool(e, at, id, 'slip')
+    }
     if (side && !additive) return startTrim(e, at, id, side)
     startMove(e, at, id, additive)
+  }
+
+  const onContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault()
+    drag.current?.cancel()
+    const target = e.target as HTMLElement
+    const id = target.closest<HTMLElement>('[data-id]')?.dataset.id
+    const s = useEditor.getState()
+    const found = id ? ops.findPlaced(s.project, id) : undefined
+    if (id && found && !s.selection.includes(id)) s.select([id])
+    const key = target.closest<HTMLElement>('[data-key]')
+    if (key && found) useControls.setState({ key: { id: found.clip.id, at: found.clip.start + Number(key.dataset.key), volume: key.dataset.volume !== undefined } })
+    if (!id) s.select([])
+    setEdge(null)
+    useControls.setState({ menu: { kind: key ? 'key' : 'clip', x: e.clientX, y: e.clientY } })
+  }
+
+  /** The label that follows the pointer while something is dragged. */
+  const showTip = (p: Pointer, text: string, limit = false) => {
+    const tip = tipEl.current!
+    const r = body.current!.getBoundingClientRect()
+    tip.textContent = text
+    tip.className = limit ? 'tl-tip limit' : 'tl-tip'
+    tip.style.display = 'block'
+    tip.style.transform = `translate(${Math.max(4, Math.min(r.width - tip.offsetWidth - 4, p.clientX - r.left - tip.offsetWidth / 2))}px, ${Math.max(2, p.clientY - r.top - 34)}px)`
+  }
+
+  const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`
+
+  /** Roll the cut after clip `id`, or slip `id`. */
+  const startTool = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id, mode: 'roll' | 'slip') => {
+    const s = useEditor.getState()
+    const base = s.project
+    const g = ops.findPlaced(base, id)!
+    s.select([id])
+    setEdge({ id, edge: 'end', mode })
+    const layout = now.current.layout
+    let want = 0
+    let moved = 0
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      want = Math.round((probe(p).x - at.x) / useEditor.getState().pxPerFrame)
+      const t = toolDrag(base, id, mode, want)
+      moved = t.delta
+      setPreview(`${mode}:${want}:${t.delta}`, () => ({ project: t.project, ids: [], layout, snap: mode === 'roll' ? g.at + g.clip.duration + t.delta : null, trim: { id, edge: 'end', limit: t.limit, mode } }))
+      // Slip counts the source: a drag to the right shows an earlier part.
+      showTip(p, `${mode === 'roll' ? 'Roll' : 'Slip'} ${signed(mode === 'roll' ? t.delta : -t.delta)} frames`, t.limit)
+    }, dragged => { if (dragged && moved) useEditor.getState().edit(q => toolDrag(q, id, mode, moved).project) }, () => {})
+  }
+
+  /** The end of the speed bar: the same part of the file in more or less time. */
+  const startStretch = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id) => {
+    const s = useEditor.getState()
+    const base = s.project
+    const g = ops.findPlaced(base, id)!
+    s.select([id])
+    setEdge(null)
+    const layout = now.current.layout
+    let length = g.clip.duration
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      length = Math.max(1, g.clip.duration + Math.round((probe(p).x - at.x) / useEditor.getState().pxPerFrame))
+      const project = stretchClip(base, id, length)
+      const is = ops.findPlaced(project, id)!.clip
+      setPreview(`stretch:${length}`, () => ({ project, ids: [], layout, snap: null, trim: { id, edge: 'end', limit: false } }))
+      showTip(p, `${speedLabel(clipRate(is))}  |  ${timecode(is.duration, base.settings.fps)}`)
+    }, dragged => { if (dragged) useEditor.getState().edit(q => stretchClip(q, id, length)) }, () => {})
+  }
+
+  /** A keyframe on the clip: a click picks it and puts the playhead on it, a drag moves it. */
+  const startKey = (e: React.PointerEvent, id: Id, frame: number, volume: boolean) => {
+    const s = useEditor.getState()
+    const base = s.project
+    const g = ops.findPlaced(base, id)!
+    if (!s.selection.includes(id)) s.select([id])
+    setEdge(null)
+    const layout = now.current.layout
+    const props = volume ? ['volumeDb' as const] : VIDEO_PROPS
+    const db = volume ? valueAt(g.clip, 'volumeDb', frame) : 0
+    const pick: KeyPick = { id, at: g.clip.start + frame, volume }
+    useControls.setState({ key: pick })
+    let result: { project: Project; to: number } | null = null
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      const to = localAt(frame + Math.round((p.clientX - e.clientX) / useEditor.getState().pxPerFrame), 0, g.clip.duration)
+      const level = Math.max(MIN_DB, Math.min(MAX_DB, Math.round((db + (e.clientY - p.clientY) * 0.5) * 10) / 10))
+      let project = moveKeys(base, id, props, frame, to)
+      if (volume) project = setKey(project, id, 'volumeDb', to, level)
+      result = { project, to }
+      useControls.setState({ key: { ...pick, at: g.clip.start + to } })
+      setPreview(`key:${to}:${level}`, () => ({ project, ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
+      showTip(p, volume ? `${level.toFixed(1)} dB  |  ${timecode(g.at + to, base.settings.fps)}` : timecode(g.at + to, base.settings.fps))
+    }, dragged => {
+      if (!dragged) return useEditor.getState().seek(g.at + frame)
+      if (result && result.project !== base) { const done = result.project; useEditor.getState().edit(() => done) }
+    }, () => useControls.setState({ key: pick }))
+  }
+
+  /** The volume line: drag to set the level, Alt-click to put a keyframe on it. */
+  const startVolume = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id) => {
+    const s = useEditor.getState()
+    const base = s.project
+    const g = ops.findPlaced(base, id)!
+    setEdge(null)
+    if (e.altKey) {
+      const frame = localAt(Math.round(at.raw), g.at, g.clip.duration)
+      s.edit(p => setKey(p, id, 'volumeDb', frame))
+      useControls.setState({ key: { id, at: g.clip.start + frame, volume: true } })
+      return
+    }
+    const layout = now.current.layout
+    const keys = g.clip.keys?.volumeDb
+    const level = (v: number, by: number) => Math.max(MIN_DB, Math.min(MAX_DB, Math.round((v + by) * 10) / 10))
+    let result: Project | null = null
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      const by = (e.clientY - p.clientY) * 0.5
+      // With keyframes the whole line moves, so its shape stays.
+      const next = result = keys
+        ? ops.updateClip(base, id, { keys: { ...g.clip.keys, volumeDb: keys.map(k => ({ ...k, value: level(k.value, by) })) } })
+        : ops.updateClip(base, id, { volumeDb: level(g.clip.volumeDb, by) })
+      setPreview(`vol:${by}`, () => ({ project: next, ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
+      showTip(p, `${level(valueAt(g.clip, 'volumeDb', at.raw - g.at), by).toFixed(1)} dB`)
+    }, dragged => { if (dragged && result) { const done = result; useEditor.getState().edit(() => done) } }, () => {})
   }
 
   const startBox = (e: React.PointerEvent, at: ReturnType<typeof probe>, additive: boolean) => {
@@ -551,7 +704,7 @@ export function Timeline() {
           onPointerDown={startSeek}
           onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
           onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }} />
-        <div className="tl-scroll" ref={scroller} onScroll={sync} onPointerDown={onPointerDown}
+        <div className="tl-scroll" ref={scroller} onScroll={sync} onPointerDown={onPointerDown} onContextMenu={onContextMenu}
           onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
           onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }}>
           <div className="tl-content" style={{ width: contentW, height: layout.height }}>
@@ -568,12 +721,21 @@ export function Timeline() {
               const from = Math.max(0, Math.floor(lo - x))
               const g = grades.get(c.clip.id)
               const trimmed = preview?.trim?.id === c.clip.id ? preview.trim : null
+              const trimming = tool === 'trim'
+              const next = shown.storyline[shown.storyline.findIndex(i => i.id === c.clip.id) + 1]?.id
+              // A rolled cut lights up on both of its sides, a slipped clip on both of its edges.
+              const chosenEdge = edge?.id === c.clip.id ? edge.edge : edge?.mode === 'roll' && shown.storyline[shown.storyline.findIndex(i => i.id === edge.id) + 1]?.id === c.clip.id ? 'start' : null
+              const limit = trimmed?.limit ? trimmed.mode === 'slip' ? 'both' : trimmed.edge
+                : preview?.trim?.mode === 'roll' && preview.trim.limit && next !== c.clip.id && chosenEdge === 'start' ? 'start' : null
+              const pick = picked?.id === c.clip.id ? picked : null
               return (
                 <ClipView key={c.clip.id} clip={c.clip} asset={c.clip.assetId ? shown.assets[c.clip.assetId] : undefined}
                   fps={shown.settings.fps} lane={c.lane} x={x} y={laneTop(layout, c.lane)} w={w} h={laneHeight(c.lane)} ppf={ppf}
                   from={from} span={Math.max(0, Math.ceil(Math.min(w, hi - x)) - from)}
                   selected={chosen.has(c.clip.id)} dragged={!!preview?.ids.includes(c.clip.id)}
-                  edge={edge?.id === c.clip.id ? edge.edge : null} limit={trimmed?.limit ? trimmed.edge : null}
+                  edge={chosenEdge} limit={limit} slips={trimming && canSlip(shown, c.clip)}
+                  rollStart={trimming && !!cutAt(shown, c.clip.id, 'start')} rollEnd={trimming && !!cutAt(shown, c.clip.id, 'end')}
+                  pickedAt={pick?.at ?? null} pickedVolume={!!pick?.volume}
                   grade={g?.grade} reasons={g?.reasons.join('\n')} />
               )
             })}
@@ -597,6 +759,7 @@ export function Timeline() {
         <div ref={tipEl} className="tl-tip" />
         {notice && <div className="tl-notice">{notice}</div>}
       </div>
+      <ClipMenu notice={setNotice} />
     </section>
   )
 }

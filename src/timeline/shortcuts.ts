@@ -4,9 +4,15 @@ import * as ops from '../core/ops'
 import { useEditor } from '../core/store'
 import { fpsOf } from '../core/time'
 import type { Id } from '../core/types'
-import { bladeAt, copyClips, nextCut, paste, shuttle, type Copied } from './math'
+import {
+  breakApart, copySelection, cutSelection, deletePickedKey, deleteSelection, duplicateSelection, holdAtPlayhead, newCompound, pasteClipboard,
+  toggleEnabled,
+} from '../ui/clipActions'
+import { useControls } from '../ui/controlState'
+import { bladeAt, nextCut, nudgeEdge, shuttle } from './math'
 
-export interface Edge { id: Id; edge: 'start' | 'end' }
+/** The chosen edit: an edge to trim, the cut after a clip to roll (edge 'end'), or a clip to slip. */
+export interface Edge { id: Id; edge: 'start' | 'end'; mode?: 'roll' | 'slip' }
 
 export interface Commands {
   dragging(): boolean
@@ -15,11 +21,10 @@ export interface Commands {
   edge: RefObject<Edge | null>
   setEdge(edge: Edge | null): void
   notice(text: string): void
+  speedMenu(): void
 }
 
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-
-let clipboard: Copied[] = []
 
 const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' ||
@@ -51,16 +56,9 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
   // Option changes what a letter types on a Mac, so read the physical key then.
   const key = e.altKey && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.length === 1 ? e.key.toLowerCase() : e.key
   const step = (to: number) => { s.setRate(0); s.seek(to) }
-  const pasteAt = (connected: boolean) => {
-    const done = paste(s.project, clipboard, s.playhead, connected)
-    if (done.project === s.project) return
-    s.edit(() => done.project)
-    useEditor.getState().select(done.ids)
-    useEditor.getState().seek(done.end)
-  }
-
   if (e.altKey) {
-    if (key === 'v' && !mod) { pasteAt(true); return true }
+    if (key === 'v' && !mod) { pasteClipboard(true); return true }
+    if (key === 'g' && !mod) { newCompound(); return true }
     // Browsers keep Cmd+T for a new tab.
     if (key === 't' && !mod) { toggleDissolve(cmd.notice); return true }
     return false
@@ -73,13 +71,12 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
       case '-': case '_': cmd.zoomBy(1 / 1.4); return true
       case 'a': s.select(e.shiftKey ? [] : ops.placeAll(s.project).map(c => c.clip.id)); cmd.setEdge(null); return true
       case 'b': s.edit(p => bladeAt(p, s.playhead, s.selection)); return true
-      case 'c': case 'x': {
-        if (!s.selection.length) return false
-        clipboard = copyClips(s.project, s.selection)
-        if (key === 'x') s.edit(p => ops.deleteClips(p, s.selection))
-        return true
-      }
-      case 'v': pasteAt(false); return true
+      case 'c': return copySelection()
+      case 'x': return cutSelection()
+      case 'v': pasteClipboard(false); return true
+      case 'd': if (!s.selection.length) return false; duplicateSelection(); return true
+      case 'r': if (!s.selection.length) return false; cmd.speedMenu(); return true
+      case 'g': if (!e.shiftKey) return false; breakApart(); return true
       case 't': toggleDissolve(cmd.notice); return true
       default: return false
     }
@@ -99,16 +96,19 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
     case 'b': s.setTool('blade'); return true
     case 'n': s.toggleSnapping(); return true
     case 'm': s.edit(p => ops.addMarker(p, s.playhead)); return true
+    case 'v': if (!s.selection.length) return false; toggleEnabled(); return true
+    case 'h': if (!e.shiftKey) return false; holdAtPlayhead(); return true
     case 'z': if (!e.shiftKey) return false; cmd.fit(); return true
     case 'Backspace': case 'Delete':
-      if (s.selection.length) s.edit(p => (e.shiftKey ? ops.replaceWithGap : ops.deleteClips)(p, s.selection))
+      if (deletePickedKey()) return true
+      deleteSelection(e.shiftKey)
       cmd.setEdge(null)
       return true
-    case 'Escape': s.select([]); cmd.setEdge(null); return true
+    case 'Escape': s.select([]); cmd.setEdge(null); useControls.setState({ key: null }); return true
     case ',': case '<': case '.': case '>': {
       const by = (key === ',' || key === '<' ? -1 : 1) * (e.shiftKey ? 10 : 1)
       const edge = cmd.edge.current
-      if (edge) { s.edit(p => ops.trimClip(p, edge.id, edge.edge, by)); return true }
+      if (edge) { s.edit(p => nudgeEdge(p, edge, by)); return true }
       // Storyline clips have no position of their own, so only connected ones can be nudged.
       s.edit(p => ops.placeAll(p).filter(c => c.lane !== 0 && s.selection.includes(c.clip.id))
         .sort((a, b) => (by > 0 ? b.at - a.at : a.at - b.at))

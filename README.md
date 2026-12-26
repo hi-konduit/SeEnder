@@ -27,10 +27,20 @@ npx tauri dev        # the Linux app; needs Rust, FFmpeg and webkit2gtk-4.1
 | E W Q | Append, insert, connect the selected media |
 | I O | Mark the start and end on a thumbnail in the browser |
 | A T B | Select, trim, blade |
+| Trim tool: drag a cut / drag a clip | Roll the cut; slip what the clip shows |
+| Ctrl/Cmd+C, X, V, D | Copy, cut, paste into the storyline, duplicate |
+| Alt/Option+V | Paste as connected clips |
+| Ctrl/Cmd+R | Speed menu |
+| Shift+H | Hold the frame under the playhead for 2 seconds |
+| Alt/Option+G, Shift+Ctrl/Cmd+G | New compound clip; break it apart |
+| V | Disable or enable the selected clips |
+| Alt/Option-click the volume line | Add a volume keyframe |
+| Backspace on a clicked keyframe | Delete the keyframe |
+| Right-click a clip | Menu with the common edits |
 | Ctrl/Cmd+B | Cut at the playhead |
 | Backspace, Shift+Backspace | Delete and close up; delete and leave a gap |
 | Alt/Option+T | Cross dissolve after the selected clip |
-| , . | Nudge the clip or the chosen edge by one frame |
+| , . (Shift for 10) | Nudge the connected clip, or the chosen trim, roll or slip |
 | N, M | Snapping; marker |
 | Shift+Z, Ctrl/Cmd + and − | Fit the timeline; zoom |
 | Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z | Undo, redo |
