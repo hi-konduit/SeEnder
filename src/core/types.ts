@@ -39,6 +39,8 @@ export interface TitleStyle {
   /** #rrggbb */
   color: string
   align: 'left' | 'center' | 'right'
+  /** A soft shadow, so that light words can be read on a light picture. */
+  shadow?: boolean
 }
 
 /** x and y are fractions of the frame's height away from the centre, y down. Rotation is in degrees, clockwise. */

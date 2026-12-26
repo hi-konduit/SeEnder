@@ -5,7 +5,7 @@ import { hermite } from '../src/media/audioReader'
 import { plan } from '../src/media/export'
 import { dbfs, difference, lumaOf } from '../src/media/measure'
 import { cannotDecode, rationalFps } from '../src/media/probe'
-import { gainAt, mix, soundsOf, type Sound, type SoundReader } from '../src/media/sound'
+import { limit, gainAt, mix, soundsOf, type Sound, type SoundReader } from '../src/media/sound'
 
 const asset = (id: string, kind: Asset['kind'] = 'video'): Asset =>
   ({ id, kind, name: `${id}.mp4`, seconds: 10, hasVideo: kind !== 'audio', hasAudio: kind !== 'image', size: 1 })
@@ -87,4 +87,12 @@ describe('export plan', () => {
   it('says when it had to use Opus', () => expect(plan('mp4', { ...all, aac: false }).encoder).toBe('WebCodecs MP4: H.264 + Opus, because this browser cannot encode AAC'))
   it('falls back to WebM without H.264', () =>
     expect(plan('mp4', { ...all, avc: false })).toMatchObject({ container: 'webm', video: 'vp9', audio: 'opus', encoder: 'WebCodecs WEBM: VP9 + Opus, because this browser cannot encode H.264' }))
+})
+
+describe('too loud', () => {
+  it('leaves normal sound alone and never reaches full scale', () => {
+    for (const x of [0, 0.5, -0.7]) expect(limit(x)).toBe(x)
+    for (const x of [0.9, 1, 2, 8]) { expect(limit(x)).toBeLessThan(0.8901); expect(limit(-x)).toBe(-limit(x)) }
+    expect(limit(1)).toBeGreaterThan(limit(0.9))
+  })
 })

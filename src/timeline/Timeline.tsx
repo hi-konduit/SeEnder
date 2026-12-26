@@ -5,14 +5,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as ops from '../core/ops'
 import { useEditor } from '../core/store'
-import { timecode } from '../core/time'
+import { fpsOf, timecode } from '../core/time'
 import type { Id, Project } from '../core/types'
 import { useRetention } from '../retention'
 import { ClipView } from './ClipView'
 import { Header } from './Header'
 import {
-  DOWN_H, PAD, SNAP_PX, STORY_H, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
-  trimSnapPoints, xOf, type Layout,
+  DOWN_H, PAD, SNAP_PX, STORY_H, clampLane, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
+  storyIndexFor, trimSnapPoints, xOf, type Layout,
 } from './math'
 import { drawRuler } from './ruler'
 import { useShortcuts, type Commands, type Edge } from './shortcuts'
@@ -156,26 +156,32 @@ export function Timeline() {
 
   // ---------------------------------------------------------------- zoom
 
+  /** The zoom that shows the whole film. Zooming out further than that would only make it tiny. */
+  const fitZoom = useCallback(() => {
+    const total = ops.projectDuration(useEditor.getState().project)
+    return total ? (scroller.current!.clientWidth - PAD - 40) / total : null
+  }, [])
+
   const zoomTo = useCallback((next: number, anchor?: number) => {
     const sc = scroller.current!
     const s = useEditor.getState()
+    next = Math.max(next, Math.min(s.pxPerFrame, fitZoom() ?? 0))
     const head = xOf(s.playhead, s.pxPerFrame) - sc.scrollLeft
     const at = anchor ?? (head >= 0 && head <= sc.clientWidth ? head : sc.clientWidth / 2)
     const frame = frameAt(sc.scrollLeft + at, s.pxPerFrame)
     s.setZoom(next)
     const set = useEditor.getState().pxPerFrame
     if (set !== s.pxPerFrame) pendingScroll.current = Math.max(0, xOf(frame, set) - at)
-  }, [])
+  }, [fitZoom])
 
   const fit = useCallback(() => {
     const sc = scroller.current!
-    const s = useEditor.getState()
-    const total = ops.projectDuration(s.project)
-    if (!total) return
-    s.setZoom((sc.clientWidth - PAD - 40) / total)
+    const zoom = fitZoom()
+    if (!zoom) return
+    useEditor.getState().setZoom(zoom)
     pendingScroll.current = 0
     sc.scrollLeft = 0
-  }, [])
+  }, [fitZoom])
 
   const commands = useMemo<Commands>(() => ({
     dragging: () => !!drag.current,
@@ -302,6 +308,9 @@ export function Timeline() {
     }
     if (!found || !id) return startBox(e, at, additive)
 
+    const fade = target.closest<HTMLElement>('[data-fade]')?.dataset.fade
+    if (fade && !additive) return startFade(e, id, fade as 'fadeIn' | 'fadeOut')
+
     const clipEl = target.closest<HTMLElement>('.tl-clip')!.getBoundingClientRect()
     const grip = Math.min(s.tool === 'trim' ? 14 : 7, clipEl.width / 3)
     const side = e.clientX - clipEl.left <= grip ? 'start' : clipEl.right - e.clientX <= grip ? 'end' : null
@@ -328,7 +337,7 @@ export function Timeline() {
       if (dragged) return
       const s = useEditor.getState()
       if (!additive) s.select([])
-      s.setRate(0)
+      // A film that is playing plays on from here.
       s.seek(at.frame)
     }, () => useEditor.getState().select(before))
   }
@@ -353,7 +362,9 @@ export function Timeline() {
       if (!dragged) return
       const st = useEditor.getState()
       const to = probe(p)
-      let lane = laneAt(layout, to.y)
+      const r = body.current!.getBoundingClientRect()
+      const away = p.clientY < r.top || p.clientY > r.bottom || p.clientX < 0 || p.clientX > window.innerWidth
+      let lane = clampLane(base, laneAt(layout, to.y), moving)
       let left = Math.max(0, frameAt(to.x - offset, st.pxPerFrame))
       if (ops.isSound(base, g.clip) && g.lane !== 0 && lane >= 0) lane = -1
       let line: number | null = null
@@ -363,16 +374,17 @@ export function Timeline() {
         line = snapped.line
       }
       left = Math.max(0, Math.round(left))
-      const op = (q: Project) => moveDrag(q, moving, id, lane, left)
-      result = op
-      setPreview(`${lane}:${left}:${line}`, () => ({ project: op(base), ids: moving, layout, snap: line }))
+      const op = (q: Project) => moveDrag(q, moving, id, lane, left, to.raw)
+      // Let go outside the timeline and nothing moves.
+      result = away ? null : op
+      if (away) setPreview('away', () => ({ project: base, ids: moving, layout, snap: null }))
+      else setPreview(`${lane}:${left}:${line}:${lane ? '' : storyIndexFor(base, moving, to.raw)}`, () => ({ project: op(base), ids: moving, layout, snap: line }))
       if (!ghosted) { ghosted = true; setGhost({ name: g.clip.name, w: g.clip.duration * st.pxPerFrame, h: laneHeight(g.lane) }) }
       requestAnimationFrame(() => {
         const el = ghostEl.current
         if (!el) return
         // Over a lane the clip itself already follows the pointer.
-        el.style.visibility = lane === 0 ? 'visible' : 'hidden'
-        const r = body.current!.getBoundingClientRect()
+        el.style.visibility = lane === 0 || away ? 'visible' : 'hidden'
         el.style.transform = `translate(${p.clientX - r.left - offset}px, ${p.clientY - r.top - laneHeight(g.lane) / 2}px)`
       })
     }, dragged => {
@@ -380,9 +392,31 @@ export function Timeline() {
       if (dragged) { if (result) st.edit(result); return }
       if (toggle) return st.select(was.filter(x => x !== id))
       if (!additive) st.select([id])
-      st.setRate(0)
       st.seek(at.frame)
     }, () => useEditor.getState().select(was))
+  }
+
+  const startFade = (e: React.PointerEvent, id: Id, side: 'fadeIn' | 'fadeOut') => {
+    const s = useEditor.getState()
+    const base = s.project
+    const { clip } = ops.findPlaced(base, id)!
+    s.select([id])
+    const layout = now.current.layout
+    let result: Project | null = null
+    lastKey.current = ''
+    track(e, (p, dragged) => {
+      if (!dragged) return
+      const by = Math.round((p.clientX - e.clientX) / useEditor.getState().pxPerFrame) * (side === 'fadeIn' ? 1 : -1)
+      const frames = Math.max(0, Math.min(clip.duration - clip[side === 'fadeIn' ? 'fadeOut' : 'fadeIn'], clip[side] + by))
+      const next = result = ops.updateClip(base, id, { [side]: frames })
+      setPreview(String(frames), () => ({ project: next, ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
+      const tip = tipEl.current!
+      const r = body.current!.getBoundingClientRect()
+      tip.textContent = `${side === 'fadeIn' ? 'Fade in' : 'Fade out'}  ${(frames / fpsOf(base.settings.fps)).toFixed(2)} s`
+      tip.className = 'tl-tip'
+      tip.style.display = 'block'
+      tip.style.transform = `translate(${Math.max(4, Math.min(r.width - tip.offsetWidth - 4, p.clientX - r.left - tip.offsetWidth / 2))}px, ${Math.max(2, p.clientY - r.top - 34)}px)`
+    }, dragged => { if (dragged && result) { const done = result; useEditor.getState().edit(() => done) } }, () => {})
   }
 
   const startTrim = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id, side: 'start' | 'end') => {
@@ -447,7 +481,7 @@ export function Timeline() {
       const { clip } = dragging.current
       const at = probe(e)
       const layout = now.current.layout
-      let lane = at.inRuler ? 1 : laneAt(layout, at.y)
+      let lane = at.inRuler ? 1 : clampLane(s.project, laneAt(layout, at.y), [])
       const sound = ops.isSound(s.project, clip)
       if (sound && lane >= 0) lane = -1
       let left = Math.round(at.raw)
@@ -511,7 +545,7 @@ export function Timeline() {
 
   return (
     <section className={`timeline tool-${tool}${preview ? ' previewing' : ''}${preview?.trim ? ' trimming' : ''}`}>
-      <Header onZoom={zoomTo} onFit={fit} notice={setNotice} />
+      <Header onZoom={zoomTo} onFit={fit} least={duration ? (view.width - PAD - 40) / duration : null} notice={setNotice} />
       <div className="tl-body" ref={body}>
         <canvas ref={ruler} className="tl-ruler" style={{ height: RULER_H }} data-testid="ruler"
           onPointerDown={startSeek}

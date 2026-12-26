@@ -158,6 +158,7 @@ function TextPane({ clip, set }: { clip: Clip; set: SetClip }) {
       </Row>
       <Row label="Style">
         <label className="check"><input type="checkbox" checked={title.bold} onChange={e => setTitle({ bold: e.target.checked })} />Bold</label>
+        <label className="check"><input type="checkbox" checked={!!title.shadow} onChange={e => setTitle({ shadow: e.target.checked })} />Shadow</label>
       </Row>
       <Row label="Colour"><ColorField value={title.color} label="Text colour" onChange={(color, m) => setTitle({ color }, m)} /></Row>
       <Row label="Align">

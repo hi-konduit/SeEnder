@@ -34,6 +34,13 @@ export function laneAt(l: Layout, y: number): number {
   return -Math.ceil((y - l.storyTop - STORY_H) / DOWN_H)
 }
 
+/** A clip can go one lane past the ones in use, no further: a drag must not leave empty lanes that push the storyline away. */
+export function clampLane(p: Project, lane: number, moving: Id[]): number {
+  let up = 1, down = -1
+  for (const c of ops.placeAll(p)) if (!moving.includes(c.clip.id)) { up = Math.max(up, c.lane + 1); down = Math.min(down, c.lane - 1) }
+  return Math.max(down, Math.min(up, lane))
+}
+
 // ---------------------------------------------------------------- snapping
 
 export function nearestSnap(points: number[], frame: number, tolerance: number): number | null {
@@ -53,15 +60,14 @@ export function snapSpan(points: number[], start: number, duration: number, tole
 // ---------------------------------------------------------------- moving
 
 /**
- * The cut a dragged clip lands on, as an index in the storyline before the move. It is judged by the dragged clip's left
- * edge against the middles of the others, closed up, so nothing swaps at the moment a drag starts and nothing flickers.
+ * The cut a dragged clip lands on, as an index in the storyline before the move: before the clip the pointer is over when
+ * it is in its left half, after it in the right half. Judged where the clips stood before the drag, so nothing flickers.
  */
-export function storyIndexFor(p: Project, moving: Id[], left: number): number {
+export function storyIndexFor(p: Project, moving: Id[], pointer: number): number {
   let at = 0
   for (let i = 0; i < p.storyline.length; i++) {
     const item = p.storyline[i]
-    if (moving.includes(item.id)) continue
-    if (left <= at + item.duration / 2) return i
+    if (pointer < at + item.duration * (moving.includes(item.id) ? 1 : 0.5)) return i
     at += item.duration
   }
   return p.storyline.length
@@ -79,10 +85,11 @@ function moveBlock(p: Project, ids: Id[], index: number): Project {
 }
 
 /**
- * Where a drag of the clips `ids` puts them, when the grabbed one's left edge is at frame `left` over lane `lane`.
+ * Where a drag of the clips `ids` puts them, when the grabbed one's left edge is at frame `left` over lane `lane`, and
+ * the pointer at frame `pointer`.
  * Always worked out from the project as it was when the drag began.
  */
-export function moveDrag(base: Project, ids: Id[], grabbed: Id, lane: number, left: number): Project {
+export function moveDrag(base: Project, ids: Id[], grabbed: Id, lane: number, left: number, pointer = left): Project {
   const placed = ops.placeAll(base)
   const g = placed.find(c => c.clip.id === grabbed)
   if (!g) return base
@@ -92,9 +99,9 @@ export function moveDrag(base: Project, ids: Id[], grabbed: Id, lane: number, le
   const group = placed.filter(c => c.clip.id === grabbed || ids.includes(c.clip.id))
 
   if (lane === 0) {
-    if (g.lane !== 0) return ops.moveToStoryline(base, grabbed, storyIndexFor(base, [], left))
+    if (g.lane !== 0) return ops.moveToStoryline(base, grabbed, storyIndexFor(base, [], pointer))
     const block = group.filter(c => c.lane === 0).map(c => c.clip.id)
-    return moveBlock(base, block, storyIndexFor(base, block, left))
+    return moveBlock(base, block, storyIndexFor(base, block, pointer))
   }
 
   if (g.lane === 0 && g.clip.kind === 'gap') return base

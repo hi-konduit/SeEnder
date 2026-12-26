@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
-import { projectDuration } from '../core/ops'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { projectDuration, updateClip } from '../core/ops'
 import { useEditor } from '../core/store'
+import type { Clip, Project } from '../core/types'
 import { timecode } from '../core/time'
 import { IMPORT_ERROR } from '../platform/web'
+import { titleBox } from './compositor'
+import { layersAt } from './layers'
 import { Player } from './player'
 import './viewer.css'
 
@@ -24,9 +27,110 @@ function Button({ icon, label, onClick }: { icon: keyof typeof ICONS; label: str
   )
 }
 
+/** Titles on screen now, the top one last. */
+const titlesAt = (project: Project, frame: number) =>
+  layersAt(project, Math.min(frame, projectDuration(project) - 1)).filter(l => l.kind === 'title' && l.clip.title && l.opacity > 0)
+
+/** Drag a title on the picture to place it. It catches on the middle lines, which show while it does. */
+function Titles() {
+  const project = useEditor(s => s.project)
+  const selection = useEditor(s => s.selection)
+  const playhead = useEditor(s => s.playhead)
+  const rate = useEditor(s => s.rate)
+  const stage = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ w: 0, h: 0 })
+  const [guides, setGuides] = useState<{ x: boolean; y: boolean } | null>(null)
+  useEffect(() => {
+    const el = stage.current!
+    const watch = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [])
+
+  const { width: W, height: H } = project.settings
+  const k = Math.min(size.w / W, size.h / H)
+  if (rate) return <div className="viewer-titles" ref={stage} />
+
+  const grab = (e: React.PointerEvent, clip: Clip) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const el = e.currentTarget as HTMLElement
+    el.setPointerCapture(e.pointerId)
+    useEditor.getState().select([clip.id])
+    const from = clip.transform
+    const catchAt = 8 / (H * k)
+    let merge = false
+    const move = (m: PointerEvent) => {
+      const dx = m.clientX - e.clientX, dy = m.clientY - e.clientY
+      if (!merge && Math.hypot(dx, dy) < 3) return
+      let x = from.x + dx / (H * k), y = from.y + dy / (H * k)
+      const middle = { x: Math.abs(x) < catchAt, y: Math.abs(y) < catchAt }
+      if (middle.x) x = 0
+      if (middle.y) y = 0
+      setGuides(middle)
+      useEditor.getState().edit(p => updateClip(p, clip.id, { transform: { ...from, x, y } }), merge)
+      merge = true
+    }
+    const up = () => {
+      setGuides(null)
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', up)
+      el.removeEventListener('pointercancel', up)
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', up)
+  }
+
+  return (
+    <div className="viewer-titles" ref={stage}>
+      {k > 0 && titlesAt(project, playhead).map(({ clip, transform: t }) => {
+        const b = titleBox(clip.title!, W)
+        const w = b.width * k * t.scale, h = b.height * k * t.scale
+        const turn = (t.rotation * Math.PI) / 180
+        const x = size.w / 2 + (t.x * H + b.x * t.scale * Math.cos(turn)) * k, y = size.h / 2 + (t.y * H + b.x * t.scale * Math.sin(turn)) * k
+        return <div key={clip.id} className={selection.includes(clip.id) ? 'viewer-title sel' : 'viewer-title'} data-testid="viewer-title"
+          title="Drag to place the title" onPointerDown={e => grab(e, clip)}
+          style={{ width: w, height: h, transform: `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${t.rotation}deg)` }} />
+      })}
+      {guides?.x && <i className="viewer-guide" style={{ left: size.w / 2, top: (size.h - H * k) / 2, width: 1, height: H * k }} />}
+      {guides?.y && <i className="viewer-guide" style={{ left: (size.w - W * k) / 2, top: size.h / 2, width: W * k, height: 1 }} />}
+    </div>
+  )
+}
+
+const METER_FLOOR = -48
+
+/** Left and right, -48 to 0 dB. Red means the sound is so loud that it is being held back. */
+function Meter({ player }: { player: RefObject<Player | null> }) {
+  const bars = useRef<HTMLDivElement>(null)
+  const rate = useEditor(s => s.rate)
+  useEffect(() => {
+    const held = [0, 0]
+    let raf = 0
+    const draw = () => {
+      const now = player.current?.levels() ?? []
+      let quiet = true
+      ;[...bars.current!.children].forEach((bar, i) => {
+        // Up at once, down slowly, so a peak can be read.
+        held[i] = Math.max(rate ? now[i] ?? 0 : 0, held[i] * 0.92)
+        const db = held[i] > 0 ? 20 * Math.log10(held[i]) : METER_FLOOR
+        const part = Math.max(0, Math.min(1, 1 - db / METER_FLOOR))
+        ;(bar.firstElementChild as HTMLElement).style.clipPath = `inset(0 ${(1 - part) * 100}% 0 0)`
+        if (part > 0) quiet = false
+      })
+      if (rate || !quiet) raf = requestAnimationFrame(draw)
+    }
+    draw()
+    return () => cancelAnimationFrame(raf)
+  }, [rate, player])
+  return <div className="viewer-meter" ref={bars} title="Sound level, left and right" data-testid="meter"><span><i /></span><span><i /></span></div>
+}
+
 export function Viewer() {
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const player = useRef<Player | null>(null)
   const rate = useEditor(s => s.rate)
   const playhead = useEditor(s => s.playhead)
   const fps = useEditor(s => s.project.settings.fps)
@@ -34,8 +138,8 @@ export function Viewer() {
   const [problem, setProblem] = useState('')
 
   useEffect(() => {
-    const player = new Player(canvas.current!)
-    return () => player.dispose()
+    const p = player.current = new Player(canvas.current!)
+    return () => { player.current = null; p.dispose() }
   }, [])
 
   useEffect(() => {
@@ -62,6 +166,7 @@ export function Viewer() {
     <div className="viewer" ref={box}>
       <div className="viewer-stage">
         <canvas ref={canvas} data-testid="viewer-canvas" />
+        <Titles />
         {problem && (
           <div className="viewer-problem" role="alert">
             <p>{problem}</p>
@@ -78,6 +183,7 @@ export function Viewer() {
           <Button icon="forward" label="Forward one frame" onClick={() => step(1)} />
           <output className="viewer-timecode" data-testid="timecode">{timecode(playhead, fps)}</output>
         </div>
+        <Meter player={player} />
         <Button icon="full" label="Full screen" onClick={fullScreen} />
       </div>
     </div>

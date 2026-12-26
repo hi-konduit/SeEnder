@@ -45,6 +45,7 @@ export const T = {
   silenceDb: -48, soundScore: 0.7, deadAirScore: -3.5,
   dynamicsDb: 7, dynamicsSeconds: 3, dynamicsScore: 0.4, // the loudness rising and falling keeps ears awake
   jumpDb: 12, jumpFloorDb: -42, jumpScore: -1.5, // a sudden level change at a cut
+  tooLoudDb: -14, // a voice or effect below this mean level is never called too loud
 
   textScore: 0.5,
   // Black means black: a white quote on a black card measures about 0.02, a dark app window about 0.03.

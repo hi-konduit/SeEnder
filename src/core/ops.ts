@@ -32,7 +32,7 @@ export function clipFromAsset(p: Project, asset: Asset, start = 0, duration?: nu
 export function titleClip(p: Project, text = 'Title', style: Partial<TitleStyle> = {}, seconds = 3): Clip {
   return {
     ...base(), kind: 'title', name: text.slice(0, 40), duration: toFrames(seconds, p.settings.fps),
-    title: { text, font: 'Helvetica Neue', size: Math.round(p.settings.height / 12), bold: true, color: '#ffffff', align: 'center', ...style },
+    title: { text, font: 'Helvetica Neue', size: Math.round(p.settings.height / 12), bold: true, color: '#ffffff', align: 'center', shadow: true, ...style },
   }
 }
 
@@ -73,6 +73,27 @@ export function placeAll(p: Project): PlacedClip[] {
 
 /** Length of the whole film, connected clips that hang over the end included. */
 export const projectDuration = (p: Project) => placeAll(p).reduce((n, c) => Math.max(n, c.at + c.clip.duration), 0)
+
+/** Where the picture ends. Sound, and gaps left to hang it on, can go on after it: that part of the film is black. */
+export const pictureEnd = (p: Project) => placeAll(p).reduce((n, { at, clip: c }) =>
+  c.enabled && c.use !== 'audio' && (c.kind === 'title' || (c.kind === 'media' && (!c.assetId || p.assets[c.assetId]?.hasVideo !== false)))
+    ? Math.max(n, at + c.duration) : n, 0)
+
+/** Cut off everything after a frame. */
+export function cutAfter(p: Project, frame: number): Project {
+  if (projectDuration(p) <= frame) return p
+  const short = <T extends Clip>(c: T, at: number): T => {
+    const duration = Math.min(c.duration, frame - at)
+    return duration === c.duration ? c : { ...c, duration, fadeIn: Math.min(c.fadeIn, duration), fadeOut: Math.min(c.fadeOut, duration) }
+  }
+  let at = 0
+  const items: StoryItem[] = []
+  for (const item of p.storyline) {
+    if (at < frame) items.push({ ...short(item, at), connected: item.connected.filter(c => at + c.offset < frame).map(c => short(c, at + c.offset)) })
+    at += item.duration
+  }
+  return withStory(p, items)
+}
 
 /** The storyline item under a frame; past the end it is the last one. -1 when the storyline is empty. */
 export function indexAt(p: Project, frame: number): number {

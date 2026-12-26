@@ -310,7 +310,7 @@ export function importProject(xml: string): FcpxmlImport {
     const defs = el.kids.filter(k => k.tag === 'text-style-def')
     if (defs.length > 1) notes.add('multistyle', n => `${n} title${n === 1 ? ' has' : 's have'} several text styles; only the first is used.`)
     const style = defs[0]?.kids.find(k => k.tag === 'text-style')?.attrs ?? {}
-    if (style.shadowColor || style.strokeColor) notes.add('titlefx', n => `${n} title${n === 1 ? ' has' : 's have'} a shadow or outline, which is not imported.`)
+    if (style.strokeColor) notes.add('titlefx', n => `${n} title${n === 1 ? ' has' : 's have'} an outline, which is not imported.`)
     const title: TitleStyle = {
       text: texts,
       font: style.font ?? 'Helvetica Neue',
@@ -318,6 +318,7 @@ export function importProject(xml: string): FcpxmlImport {
       bold: /bold/i.test(style.fontFace ?? '') || style.bold === '1',
       color: hexOf(style.fontColor),
       align: ALIGN[style.alignment ?? ''] ?? 'center',
+      ...(style.shadowColor && { shadow: true }),
     }
     const clip = base('title', el.attrs.name ?? (texts.slice(0, 40) || 'Title'), tf(el.attrs.duration), readLooks(el, true), el.attrs.enabled !== '0')
     return { ...clip, title }

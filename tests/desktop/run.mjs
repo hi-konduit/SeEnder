@@ -9,6 +9,14 @@ import { copyFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { start } from './driver.mjs'
 
+/** The loudest sample of a movie: 1 is as loud as a file can be. */
+function peakOf(file) {
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vn', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 })
+  let most = 0
+  for (let i = 0; i + 4 <= raw.length; i += 4) most = Math.max(most, Math.abs(raw.readFloatLE(i)))
+  return most
+}
+
 const media = process.env.SEENDER_MEDIA?.split(',')
 if (!media || !process.env.XDG_DATA_HOME) throw new Error('Set SEENDER_MEDIA and XDG_DATA_HOME')
 const out = process.env.SEENDER_SHOTS ?? process.env.XDG_DATA_HOME
@@ -26,7 +34,7 @@ const until = async (what, body, ms = 20_000) => {
   throw new Error(`waited too long for: ${what}`)
 }
 const click = name => app.run(`const b = [...document.querySelectorAll('button')].find(b => b.offsetParent && (b.getAttribute('aria-label') ?? b.innerText.trim()) === args[0]); if (!b) throw new Error('no button ' + args[0]); b.click()`, name)
-const press = key => app.run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: args[0], code: args[1], bubbles: true, cancelable: true }))`, key, key.length === 1 ? `Key${key.toUpperCase()}` : key)
+const press = key => app.run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: args[0], code: args[1], bubbles: true, cancelable: true }))`, key, key === ' ' ? 'Space' : key.length === 1 ? `Key${key.toUpperCase()}` : key)
 const bright = `const c = document.querySelector('[data-testid=viewer-canvas]'), t = new OffscreenCanvas(32, 32), g = t.getContext('2d'); g.drawImage(c, 0, 0, 32, 32);
   const seen = new Set(), d = g.getImageData(0, 0, 32, 32).data; for (let i = 0; i < d.length; i += 4) seen.add((d[i] >> 4) + ',' + (d[i + 1] >> 4) + ',' + (d[i + 2] >> 4)); return seen.size > 5`
 
@@ -65,6 +73,19 @@ try {
   await wait(2500)
   await app.shot(path.join(out, 'desktop-editor.png'))
 
+  // The voice much too loud on purpose: it has to be heard, and the movie must not clip.
+  await app.run(`const ops = await import('/src/core/ops.ts'), s = window.editor.getState(); s.seek(0); s.select([])
+    s.edit(p => ops.placeAll(p).filter(c => c.clip.assetId && !p.assets[c.clip.assetId].hasVideo).reduce((q, c) => ops.updateClip(q, c.clip.id, { volumeDb: 12 }), p))`)
+  await press(' ')
+  const meter = await app.run(`let most = 0
+    for (let i = 0; i < 50; i++) {
+      for (const bar of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - parseFloat(bar.style.clipPath.replace('inset(', '').split(' ')[1]))
+      await new Promise(r => setTimeout(r, 30))
+    }
+    return { most, at: window.editor.getState().playhead }`)
+  await press(' ')
+  check('it plays with sound', meter.most > 10 && meter.at > 10, `meter ${meter.most.toFixed(0)}%, frame ${meter.at}`)
+
   await click('Share: export movie')
   const t0 = Date.now()
   await click('Export')
@@ -77,6 +98,8 @@ try {
   const v = info.streams.find(s => s.codec_type === 'video')
   check('the movie has every frame', +v.nb_read_packets === film.total && v.width === film.settings.width, `${v.nb_read_packets} frames ${v.width}x${v.height}, ${((Date.now() - t0) / 1000).toFixed(1)} s, ${said.replace(/.*\(/s, '').replace(')', '')}`)
   check('the movie has sound', info.streams.some(s => s.codec_type === 'audio'))
+  const peak = peakOf(movie)
+  check('loud sound does not clip', peak > 0.8 && peak < 1, `peak ${peak.toFixed(3)}`)
 
   // What the viewer draws must be what the movie shows.
   const W = 90, H = Math.round(W * film.settings.height / film.settings.width)

@@ -172,8 +172,19 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
     for (let k = Math.max(0, a); k < Math.min(n, b); k++) if (loud[k] > T.jumpFloorDb) { sum += loud[k]; count++ }
     return count >= (b - a) / 2 ? sum / count : NaN
   }
-  for (const { placed: { clip }, a } of spans) {
-    if (clip.kind !== 'media' || !clip.enabled || clip.use === 'video' || !a) continue
+  const soundAlone = ({ clip, lane }: PlacedClip) =>
+    lane < 0 || clip.use === 'audio' || (clip.assetId !== undefined && p.assets[clip.assetId]?.kind === 'audio')
+  for (const { placed, a, b } of spans) {
+    const { clip } = placed
+    if (clip.kind !== 'media' || !clip.enabled || clip.use === 'video') continue
+    if (soundAlone(placed)) {
+      // A voice or an effect is meant to come in over what is there. It only hurts when it is far louder than the rest.
+      const rest = [...loud.subarray(0, a), ...loud.subarray(b)].filter(v => v > T.jumpFloorDb).sort((x, y) => x - y)
+      const level = mean(a, b), d = level - rest[Math.floor(rest.length * 0.9)]
+      if (level >= T.tooLoudDb && d >= T.jumpDb) jump.fill(d, a, Math.min(n, a + ticks(1)))
+      continue
+    }
+    if (!a) continue
     const d = mean(a, a + ticks(1)) - mean(a - ticks(1), a)
     if (Math.abs(d) >= T.jumpDb) jump.fill(d, a, Math.min(n, a + ticks(1)))
   }
@@ -282,9 +293,10 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
     Math.min(s.b, deadAt + deadLength) - Math.max(s.a, deadAt) >= Math.min(s.b - s.a, deadLength) / 2)?.placed.clip.id : undefined
 
   const stars: { grade: ClipGrade; level: number }[] = []
-  const clips: ClipGrade[] = spans.map(({ placed: { clip, lane }, a, b }) => {
+  const clips: ClipGrade[] = spans.map(({ placed, a, b }) => {
+    const { clip, lane } = placed
     const bad: [number, string][] = [], good: string[] = []
-    const soundOnly = lane < 0 || clip.use === 'audio' || (clip.assetId !== undefined && p.assets[clip.assetId]?.kind === 'audio')
+    const soundOnly = soundAlone(placed)
     const measured = clip.kind !== 'media' || !!analysisOf(clip)
     const wc = sumW[b] - sumW[a], sc = sumS[b] - sumS[a]
     let level = sc / wc
@@ -305,7 +317,7 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
       if (jump[a]) {
         level = T.jumpScore
         delta = (T.jumpScore * (sumW[Math.min(n, a + perSecond)] - sumW[a])) / W
-        bad.push([2, `The sound jumps ${Math.abs(jump[a]).toFixed(0)} dB when this starts`])
+        bad.push([2, `This is ${jump[a].toFixed(0)} dB louder than the rest of the film: turn it down`])
       }
     } else {
       if (clip.id === firstId) {
@@ -329,12 +341,12 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
 
       const dead = longest(deadRun)
       if (dead.inside && dead.seconds >= profile.deadAir)
-        bad.push([4 + dead.seconds, `${secs(dead.seconds)} of dead air: silent and still, from ${clock(dead.from)}`])
+        bad.push([4 + dead.seconds, `${secs(dead.seconds)} of dead air: silent and still, from ${clock(dead.from)}. Cut it out or add sound`])
       const quiet = longest(silentRun)
       if (quiet.inside && quiet.seconds >= profile.deadAir && !(dead.seconds >= quiet.seconds - dt / 2))
-        bad.push([3 + quiet.seconds / 10, `${secs(quiet.seconds)} of silence from ${clock(quiet.from)}`])
+        bad.push([3 + quiet.seconds / 10, `${secs(quiet.seconds)} of silence from ${clock(quiet.from)}. Add sound or cut it shorter`])
       const dark = longest(blackRun)
-      if (dark.inside && dark.seconds >= T.blackSeconds) bad.push([4, `${secs(dark.seconds)} of black screen from ${clock(dark.from)}`])
+      if (dark.inside && dark.seconds >= T.blackSeconds) bad.push([4, `${secs(dark.seconds)} of black screen from ${clock(dark.from)}. Cover it or cut it`])
 
       let stale = 0, from = 0, frozen = 0, frozenRun = 0, staleTicks = 0, moving = 0, known = 0, words = 0, ruled = 0, varied = 0, sum = 0
       let lo = 0, hi = -90
@@ -348,12 +360,12 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
         if (loud[k] >= T.silenceDb) { lo = Math.min(lo, loud[k]); hi = Math.max(hi, loud[k]) }
       }
       const len = b - a
-      if (stale) bad.push([2 + (staleTicks / len) * 2, `Nothing new on screen for ${secs(stale * dt)} (no cut or new text) from ${clock(from * dt)}`])
+      if (stale) bad.push([2 + (staleTicks / len) * 2, `Nothing new on screen for ${secs(stale * dt)} (no cut or new text) from ${clock(from * dt)}. Cut to something else or add words`])
       else if (known && frozen * dt >= 2 && clip.kind === 'media') bad.push([1, `The picture stands still for ${secs(frozen * dt)}`])
-      if (jump[a]) bad.push([2.5, `The sound jumps ${Math.abs(jump[a]).toFixed(0)} dB ${jump[a] > 0 ? 'louder' : 'quieter'} at this cut`])
+      if (jump[a]) bad.push([2.5, `The sound jumps ${Math.abs(jump[a]).toFixed(0)} dB ${jump[a] > 0 ? 'louder' : 'quieter'} at this cut: bring the volumes closer`])
       if (ruled > len / 2) bad.push([1.5, `${T.sameLengthShots} or more shots in a row last the same time: it feels like a metronome`])
 
-      if (known && moving > known / 2) { good.push(`Lots of movement (${(sum / known).toFixed(2)} on a 0 to 1 scale)`); strengths++; moves = true }
+      if (known && moving > known / 2) { good.push(`Lots of movement: ${(sum / known / T.motionLively).toFixed(1)} times what counts as lively`); strengths++; moves = true }
       if (words >= len * 0.4) { good.push(`Words on screen for ${secs(words * dt)}`); strengths++ }
       if (varied > len / 2 && hi - lo >= T.dynamicsDb) { good.push(`The sound rises and falls by ${(hi - lo).toFixed(0)} dB`); strengths++ }
       if (!stale && len * dt <= profile.patience && !bad.some(x => x[0] > 0)) { good.push(`Quick: on screen for ${secs(clip.duration / fps)}`); strengths++ }

@@ -16,6 +16,22 @@ const AHEAD = 0.8
 /** What the last run of playback did, for the checks and for anyone curious. */
 export interface PlaybackStats { drawn: number; dropped: number; clock: 'audio' | 'timer' }
 
+function meteredOutput(context: AudioContext) {
+  const input = context.createGain()
+  const split = context.createChannelSplitter(2)
+  input.channelCount = 2
+  input.channelCountMode = 'explicit'
+  input.connect(context.destination)
+  input.connect(split)
+  const meters = [0, 1].map(channel => {
+    const m = context.createAnalyser()
+    m.fftSize = 2048
+    split.connect(m, channel)
+    return m
+  })
+  return { input, meters }
+}
+
 interface Run {
   rate: number
   from: number
@@ -29,6 +45,8 @@ export class Player {
   private compositor = new Compositor()
   private ctx: CanvasRenderingContext2D
   private audio?: AudioContext
+  /** What all sound goes through, and the left and right meters behind it. */
+  private out?: { input: GainNode; meters: AnalyserNode[] }
   private run: Run | null = null
   /** The playhead this player set last; anything else is a seek by someone else. */
   private own = -1
@@ -76,6 +94,7 @@ export class Player {
 
   private withSound(project: Project, from: number): Run {
     const context = (this.audio ??= new AudioContext({ latencyHint: 'interactive' }))
+    const out = (this.out ??= meteredOutput(context))
     const resumed = context.resume().catch(() => {})
     const rate = context.sampleRate
     const fps = fpsOf(project.settings.fps)
@@ -105,7 +124,7 @@ export class Player {
       if (skip >= buffer.duration) return
       const node = context.createBufferSource()
       node.buffer = buffer
-      node.connect(context.destination)
+      node.connect(out.input)
       node.onended = () => playing.delete(node)
       node.start(when + skip, skip)
       playing.add(node)
@@ -207,6 +226,15 @@ export class Player {
     this.canvas.dataset.drawn = String(drawn)
     this.canvas.dataset.dropped = String(Math.max(0, Math.abs(last - first) + 1 - drawn))
     if (this.run) this.canvas.dataset.clock = this.run.clock
+  }
+
+  /** Loudest sample just now, left and right, 0..1. */
+  levels(): number[] {
+    return (this.out?.meters ?? []).map(m => {
+      const data = new Float32Array(m.fftSize)
+      m.getFloatTimeDomainData(data)
+      return data.reduce((most, x) => Math.max(most, Math.abs(x)), 0)
+    })
   }
 
   dispose() {

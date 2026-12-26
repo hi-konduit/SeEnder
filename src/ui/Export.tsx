@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react'
-import { projectDuration } from '../core/ops'
+import { cutAfter, pictureEnd, projectDuration } from '../core/ops'
 import { useEditor } from '../core/store'
 import type { ExportResult } from '../core/contracts'
 import { exportMovie } from '../media'
 import { platform } from '../platform'
+import { fpsOf, timecode } from '../core/time'
 import { messageOf } from './autosave'
 import { Modal } from './Modal'
 import { EXPORT_QUALITY, exportSizes, fpsLabel, safeFileName, sizeText } from './logic'
@@ -24,6 +25,9 @@ export function ExportDialog() {
   const run = useRef<AbortController | null>(null)
   const running = status.kind === 'running'
   const empty = projectDuration(project) === 0
+  const { fps } = project.settings
+  const seen = pictureEnd(project)
+  const black = projectDuration(project) - seen
 
   const close = () => {
     run.current?.abort()
@@ -68,6 +72,12 @@ export function ExportDialog() {
         <button className="btn primary" disabled={running || empty} onClick={() => void start()}>Export</button>
       </>}>
       {empty && <p className="error-text">The timeline is empty. Add a clip first, then export.</p>}
+      {seen > 0 && black > 0 && !running && (
+        <div className="export-black" role="alert">
+          <span>The picture ends at {timecode(seen, fps)}, but the sound goes on. The last {(black / fpsOf(fps)).toFixed(2)} s will be black.</span>
+          <button className="btn" onClick={() => useEditor.getState().edit(p => cutAfter(p, pictureEnd(p)))}>End with the picture</button>
+        </div>
+      )}
       <div className="form-row"><label htmlFor="ex-format">Format</label>
         <select id="ex-format" className="field" value={format} disabled={running} onChange={e => setFormat(e.target.value as 'mp4' | 'webm')}>
           <option value="mp4">MP4</option>

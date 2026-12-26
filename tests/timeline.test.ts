@@ -43,16 +43,19 @@ describe('snapping', () => {
 })
 
 describe('dragging', () => {
-  it('does nothing until the clip passes a neighbour middle', () => {
+  it('lands before or after the clip under the pointer', () => {
     const { p, a, b, c } = film()
     for (const [id, at] of [[a, 0], [b, 100], [c, 160]] as const) expect(m.moveDrag(p, [id], id, 0, at)).toBe(p)
     expect(order(m.moveDrag(p, [b], b, 0, 49))).toBe('bac')
-    expect(order(m.moveDrag(p, [b], b, 0, 146))).toBe('acb')
-    expect(order(m.moveDrag(p, [a], a, 0, 120))).toBe('bca')
+    expect(m.moveDrag(p, [b], b, 0, 146)).toBe(p)
+    expect(order(m.moveDrag(p, [b], b, 0, 120, 206))).toBe('acb')
+    // Over the right half of the very next clip is one place on, however long the dragged clip is.
+    expect(order(m.moveDrag(p, [a], a, 0, 95, 145))).toBe('bac')
+    expect(order(m.moveDrag(p, [a], a, 0, 120, 240))).toBe('bca')
   })
   it('moves a selection as one block', () => {
     const { p, a, b, c } = film()
-    expect(order(m.moveDrag(p, [a, b], a, 0, 60))).toBe('cab')
+    expect(order(m.moveDrag(p, [a, b], a, 0, 160, 210))).toBe('cab')
     expect(order(m.moveDrag(p, [a, c], c, 0, 0))).toBe('acb')
   })
   it('lifts to a lane and puts a connected clip back', () => {
@@ -62,6 +65,10 @@ describe('dragging', () => {
     expect(where(lifted, b)).toEqual([1, 20, 60])
     expect(order(m.moveDrag(lifted, [b], b, 0, 100))).toBe('abc')
     expect(where(m.moveDrag(p, [s], s, -2, 12), s)).toEqual([-2, 12, 50])
+  })
+  it('goes one lane past the ones in use and no further', () => {
+    const { p, b, s } = film()
+    expect([m.clampLane(p, 22, [b]), m.clampLane(p, -9, [b]), m.clampLane(p, -9, [s]), m.clampLane(p, 0, [b])]).toEqual([1, -2, -1, 0])
   })
   it('keeps sound below', () => {
     const { p, s } = film()

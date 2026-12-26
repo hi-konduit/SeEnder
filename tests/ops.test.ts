@@ -119,3 +119,19 @@ describe('dissolves', () => {
     expect(ops.deleteClips(q, [ids[1], ids[2]]).storyline[0].transition).toBeUndefined()
   })
 })
+
+describe('the end of the film', () => {
+  const music = (p: Project) => ops.clipFromAsset(p, p.assets.m, 0, 50)
+  it('knows where the picture stops and cuts the sound there', () => {
+    const { p, ids } = film()
+    const total = ops.storyDuration(p)
+    const q = ops.connectClip(p, music(p), total - 20)
+    expect([ops.pictureEnd(q), ops.projectDuration(q) > total]).toEqual([total, true])
+    const cut = ops.cutAfter(q, ops.pictureEnd(q))
+    expect(ops.projectDuration(cut)).toBe(total)
+    expect(cut.storyline.map(i => i.id)).toEqual(ids)
+    expect(ops.cutAfter(cut, total)).toBe(cut)
+    // Sound that only starts after the picture hangs on a gap; both go.
+    expect(ops.cutAfter(ops.connectClip(p, music(p), total + 40), total).storyline.map(i => i.id)).toEqual(ids)
+  })
+})

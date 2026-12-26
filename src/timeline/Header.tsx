@@ -20,7 +20,15 @@ function Title() {
   return <div className="tl-heading"><b>{project.name}</b><span>{timecode(total, project.settings.fps)}</span></div>
 }
 
-export function Header({ onZoom, onFit, notice }: { onZoom: (ppf: number) => void; onFit: () => void; notice: (text: string) => void }) {
+interface Props {
+  onZoom: (ppf: number) => void
+  onFit: () => void
+  notice: (text: string) => void
+  /** The zoom that shows the whole film: the slider's left end. */
+  least: number | null
+}
+
+export function Header({ onZoom, onFit, notice, least }: Props) {
   const tool = useEditor(s => s.tool)
   const snapping = useEditor(s => s.snapping)
   const ppf = useEditor(s => s.pxPerFrame)
@@ -44,7 +52,7 @@ export function Header({ onZoom, onFit, notice }: { onZoom: (ppf: number) => voi
       <span className="tl-rate">{rate && rate !== 1 ? `${rate}×` : ''}</span>
       <Title />
       <button title="Zoom to fit (Shift+Z)" onClick={e => { onFit(); e.currentTarget.blur() }}>Fit</button>
-      <input type="range" aria-label="Zoom" min={0} max={1} step={0.001} value={zoomToSlider(ppf)}
+      <input type="range" aria-label="Zoom" min={least ? Math.max(0, Math.min(0.9, zoomToSlider(least))) : 0} max={1} step={0.001} value={zoomToSlider(ppf)}
         onChange={e => onZoom(sliderToZoom(+e.target.value))} onPointerUp={e => e.currentTarget.blur()} />
     </div>
   )

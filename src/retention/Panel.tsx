@@ -10,7 +10,7 @@ import { filmKind, whiteOf } from './grade'
 import { useLive } from './live'
 
 const MARKED: Grade[] = ['brilliant', 'good', 'slow', 'blunder']
-const NAMES: Record<Grade, string> = { brilliant: 'Brilliant', good: 'Good', ok: 'Fine', slow: 'Slow', blunder: 'Blunder' }
+const NAMES: Record<Grade, string> = { brilliant: 'Brilliant', good: 'Good', ok: 'Fine', slow: 'Weak', blunder: 'Blunder' }
 const WORST = 8
 
 export function Panel({ anchor, onClose }: { anchor: RefObject<HTMLDivElement | null>; onClose: () => void }) {
@@ -69,7 +69,7 @@ export function Panel({ anchor, onClose }: { anchor: RefObject<HTMLDivElement | 
           ))}
         </ul>
         <h3>Worst moments</h3>
-        {!worst.length && <p className="retention-empty">No slow moments or blunders found.</p>}
+        {!worst.length && <p className="retention-empty">No weak moments or blunders found.</p>}
         <ol className="retention-worst">
           {worst.slice(0, WORST).map(g => (
             <li key={g.clipId}>

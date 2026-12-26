@@ -181,6 +181,53 @@ async function desktop() {
   await shot('02-title')
   await page.getByRole('button', { name: 'Media', exact: true }).click()
 
+  // The title is placed by dragging it on the picture, and catches on the middle.
+  const title = page.getByTestId('viewer-title')
+  box = await title.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 3, box.y + box.height / 2 - 90, { steps: 8 })
+  await page.mouse.up()
+  const moved = await page.evaluate(() => window.editor.getState().project.storyline[0].connected.find(c => c.kind === 'title').transform)
+  check('a title can be dragged on the picture', moved.y < -0.1 && moved.x === 0, `${moved.x}, ${moved.y.toFixed(2)}`)
+  const box2 = await title.boundingBox()
+  check('its frame stays on the words', Math.abs(box2.y - box.y + 90) < 2 && Math.abs(box2.x - box.x) < 1)
+  await key('Control+z')
+  check('one drag is one undo step', await page.evaluate(y => window.editor.getState().project.storyline[0].connected.find(c => c.kind === 'title').transform.y !== y, moved.y))
+  await key('Control+Shift+z')
+  await page.waitForTimeout(300)
+  await shot('02b-title-moved')
+
+  // A storyline clip dragged far up goes one lane up; let go outside the window it stays where it was.
+  s = await state(page)
+  const last = s.clips.at(-1)
+  const carry = async (dx, dy) => {
+    const b = await clip(last.id).boundingBox()
+    await page.mouse.move(b.x + b.width / 2, b.y + 50)
+    await page.mouse.down()
+    await page.mouse.move(b.x + b.width / 2 + dx, b.y + 50 + dy, { steps: 8 })
+  }
+  await carry(0, -900)
+  await page.mouse.up()
+  check('a clip let go outside the timeline stays', JSON.stringify((await state(page)).clips) === JSON.stringify(s.clips))
+  await carry(0, -140)
+  await page.mouse.up()
+  const lanes = (await state(page)).clips.flatMap(c => c.connected.map(k => k.lane))
+  const used = Math.max(0, ...s.clips.flatMap(c => c.connected.map(k => k.lane)))
+  check('a clip lifted off the storyline goes one lane up at most', Math.max(...lanes) <= used + 1 && lanes.length > s.clips.flatMap(c => c.connected).length, `lanes ${lanes}`)
+  await key('Control+z')
+
+  // Fades are dragged on the clip.
+  await clip(last.id).click({ position: { x: 40, y: 40 } })
+  box = await clip(last.id).locator('[data-fade=fadeIn]').boundingBox()
+  await page.mouse.move(box.x + 4, box.y + 4)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 60, box.y + 4, { steps: 6 })
+  await shot('02c-fade')
+  await page.mouse.up()
+  const faded = await page.evaluate(i => window.editor.getState().project.storyline.find(c => c.id === i).fadeIn, last.id)
+  check('a fade can be dragged on the timeline', faded > 0, `${faded} frames`)
+
   // Playing.
   await page.locator('.tl-scroll').click({ position: { x: scroll.width - 30, y: 12 } })
   await key('Home')
@@ -190,6 +237,28 @@ async function desktop() {
   await key('Space')
   const at = (await state(page)).playhead / (s.settings.fps.num / s.settings.fps.den)
   check('Space plays in real time', at > 1 && at < 2.2, `${at.toFixed(2)} s after 1.5 s`)
+  // Over the voice: that is where there is something to hear.
+  await page.evaluate(() => { const e = window.editor.getState(); e.seek(e.project.storyline[0].duration + 6) })
+  await key('Space')
+  await page.waitForTimeout(500)
+  const loud = await page.evaluate(async () => {
+    let most = 0
+    for (let i = 0; i < 20; i++) {
+      for (const bar of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - Number(/0px ([\d.]+)%|0 ([\d.]+)%/.exec(bar.style.clipPath)?.slice(1).find(Boolean) ?? 100))
+      await new Promise(r => setTimeout(r, 25))
+    }
+    return most
+  })
+  check('the meter shows the sound', loud > 10, `${loud.toFixed(0)}% of the bar`)
+  await shot('02d-meter')
+  await key('Space')
+  await key('Home')
+  await key('Space')
+  await page.waitForTimeout(400)
+  await clip((await state(page)).clips[1].id).click({ position: { x: 40, y: 40 } })
+  await page.waitForTimeout(400)
+  check('clicking a clip does not stop the film', (await state(page)).rate === 1)
+  await key('k')
   await key('l'); await key('l')
   check('L twice plays at double speed', (await state(page)).rate === 2)
   await key('k')
@@ -204,7 +273,20 @@ async function desktop() {
   await shot('03-retention-report')
   await page.locator('.retention-close').click()
 
-  // Movie.
+  // Sound that outlasts the picture is named before the export, and can be cut there.
+  await page.evaluate(() => { const e = window.editor.getState(); e.seek(e.project.storyline.reduce((n, c) => n + c.duration, 0) - 10) })
+  const steps = await page.evaluate(() => window.editor.getState().past.length)
+  await tile(sound).click(); await key('q')
+  await page.getByRole('button', { name: 'Share: export movie' }).click()
+  check('the export warns about a black ending', await page.getByText(/will be black/).count() === 1)
+  await shot('03b-black-ending')
+  await page.getByRole('button', { name: 'End with the picture' }).click()
+  check('one click ends the film with the picture', await page.getByText(/will be black/).count() === 0)
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click()
+  while (await page.evaluate(() => window.editor.getState().past.length) > steps) await key('Control+z')
+
+  // Movie, with the voice much too loud on purpose: it must not clip.
+  await page.evaluate(async () => { const ops = await import('/src/core/ops.ts'); window.editor.getState().edit(p => ops.placeAll(p).filter(c => c.clip.assetId && !p.assets[c.clip.assetId].hasVideo).reduce((q, c) => ops.updateClip(q, c.clip.id, { volumeDb: 12 }), p)) })
   const seconds = (await state(page)).total * s.settings.fps.den / s.settings.fps.num
   await page.getByRole('button', { name: 'Share: export movie' }).click()
   const download = page.waitForEvent('download', { timeout: 240_000 })
@@ -219,6 +301,10 @@ async function desktop() {
   check('the movie has the right size and length', v?.width === s.settings.width && v?.height === s.settings.height && Math.abs(info.format.duration - seconds) < 0.15,
     `${v?.codec_name} ${v?.width}x${v?.height} ${Number(info.format.duration).toFixed(2)} s of ${seconds.toFixed(2)}, made in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
   check('the movie has AAC sound', a?.codec_name === 'aac')
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vn', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 })
+  let peak = 0
+  for (let i = 0; i + 4 <= raw.length; i += 4) peak = Math.max(peak, Math.abs(raw.readFloatLE(i)))
+  check('loud sound does not clip', peak > 0.8 && peak < 1, `peak ${peak.toFixed(3)}`)
   execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', file, '-f', 'null', '-'])
   check('the movie decodes without an error', true)
   await page.getByRole('button', { name: 'Close', exact: true }).last().click()

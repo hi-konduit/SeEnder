@@ -67,6 +67,13 @@ export type Stereo = [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>]
 /** Fill `into` with the file's sound from `seconds` on, at `rate` samples a second. */
 export interface SoundReader { read(seconds: number, rate: number, into: Stereo): Promise<void>; dispose(): void }
 
+/** Leaves sound alone up to -3 dB and bends what is louder, so a mix that is too loud never clips. */
+export function limit(x: number): number {
+  const a = Math.abs(x)
+  if (a <= 0.7) return x
+  return Math.sign(x) * (0.7 + 0.19 * Math.tanh((a - 0.7) / 0.19))
+}
+
 /** Mix `length` samples of the timeline starting at sample number `start`. */
 export async function mix(sounds: Sound[], reader: (s: Sound) => Promise<SoundReader | null>, start: number, length: number, rate: number): Promise<Stereo> {
   const out: Stereo = [new Float32Array(length), new Float32Array(length)]
@@ -84,6 +91,6 @@ export async function mix(sounds: Sound[], reader: (s: Sound) => Promise<SoundRe
       out[1][first - start + i] += part[1][i] * g
     }
   }))
-  for (const channel of out) for (let i = 0; i < channel.length; i++) channel[i] = Math.max(-1, Math.min(1, channel[i]))
+  for (const channel of out) for (let i = 0; i < channel.length; i++) channel[i] = limit(channel[i])
   return out
 }

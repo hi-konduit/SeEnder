@@ -319,7 +319,8 @@ fn sound_graph(plan: &Plan, facts: &[Facts], sounds: &[&Sound], from: u64, to: u
     if used == 0 {
         g.filters.push_str("[quiet]anull[a]");
     } else {
-        let _ = write!(g.filters, "{mixed}amix=inputs={}:duration=first:normalize=0,asoftclip=type=hard[a]", used + 1);
+        // The same bend above -2 dB as limit() in src/media/sound.ts.
+        let _ = write!(g.filters, "{mixed}amix=inputs={}:duration=first:normalize=0,aeval='{knee}|{knee}':c=same[a]", used + 1, knee = "if(lte(abs(val(ch)),0.7),val(ch),sgn(val(ch))*(0.7+0.19*tanh((abs(val(ch))-0.7)/0.19)))");
     }
     Ok(g)
 }

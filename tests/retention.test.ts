@@ -91,7 +91,7 @@ describe('known edits', () => {
 
 describe('reasons and numbers', () => {
   it('says how long nothing new happens', () => {
-    expect(reasons(film([[2], [6.2, { motion: 0.001 }], [2]]).grade())).toContain('Nothing new on screen for 6.2 s (no cut or new text) from 0:02')
+    expect(reasons(film([[2], [6.2, { motion: 0.001 }], [2]]).grade())).toContain('Nothing new on screen for 6.2 s (no cut or new text) from 0:02. Cut to something else or add words')
   })
   it('does not count a blade through continuous footage as a cut', () => {
     const f = film([[12, { motion: 0.001 }]])
@@ -105,8 +105,26 @@ describe('reasons and numbers', () => {
   })
   it('names a jump in the sound level and black frames', () => {
     const r = film([[3, { db: -36 }], [3, { db: -12 }], [2, { light: 0.01 }]]).grade()
-    expect(reasons(r)).toContain('The sound jumps 24 dB louder at this cut')
-    expect(reasons(r)).toContain('2.0 s of black screen from 0:06')
+    expect(reasons(r)).toContain('The sound jumps 24 dB louder at this cut: bring the volumes closer')
+    expect(reasons(r)).toContain('2.0 s of black screen from 0:06. Cover it or cut it')
+  })
+  it('does not punish a voice that comes in over quiet music, only sound far louder than the rest', () => {
+    const f = film([[4, { db: -34 }], [4, { db: -34 }], [4, { db: -34 }]])
+    const [voice, analysis] = file('voice', 2)
+    voice.kind = 'audio'
+    voice.hasVideo = false
+    const withVoice = (db: number) => {
+      const row = Float32Array.from({ length: 10 }, () => db)
+      const p = ops.addAsset(f.p, voice)
+      const clip = ops.clipFromAsset(p, voice)
+      const more = ops.connectClip(ops.connectClip(p, clip, 60), { ...clip, id: 'second' }, 200)
+      const r = gradeProject(more, { ...f.analyses, voice: { ...analysis, loudness: row } })
+      return r.clips.find(c => c.clipId === clip.id)!
+    }
+    expect(withVoice(-18)).toMatchObject({ grade: 'ok', reasons: [] })
+    const one = ops.connectClip(ops.addAsset(f.p, voice), { ...ops.clipFromAsset(ops.addAsset(f.p, voice), voice), id: 'loud' }, 60)
+    const r = gradeProject(one, { ...f.analyses, voice: { ...analysis, loudness: Float32Array.from({ length: 10 }, () => -6) } })
+    expect(r.clips.find(c => c.clipId === 'loud')!.reasons[0]).toContain('louder than the rest of the film: turn it down')
   })
   it('gives no grade it cannot measure', () => {
     const f = film(cuts(6))

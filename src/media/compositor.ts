@@ -186,11 +186,33 @@ export function wrap(text: string, width: number, measure: (s: string) => number
   })
 }
 
+const fontOf = (style: TitleStyle) =>
+  `${style.bold ? 'bold ' : ''}${style.size}px "${style.font.replaceAll('"', '')}", "Helvetica Neue", Helvetica, Arial, sans-serif`
+
+/** Width and height of the words, and how far their middle is from the middle of the frame, before the clip's own move. */
+export function titleBox(style: TitleStyle, W: number): { width: number; height: number; x: number } {
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d')!
+  ctx.font = fontOf(style)
+  const measure = (s: string) => ctx.measureText(s).width
+  const lines = wrap(style.text, W * 0.9, measure)
+  const width = Math.max(style.size, ...lines.map(measure))
+  const x = style.align === 'left' ? W * 0.05 + width / 2 - W / 2 : style.align === 'right' ? W * 0.95 - width / 2 - W / 2 : 0
+  return { width, height: lines.length * style.size * 1.2, x }
+}
+
 function drawTitle(ctx: Ctx, style: TitleStyle, W: number, H: number) {
-  ctx.font = `${style.bold ? 'bold ' : ''}${style.size}px "${style.font.replaceAll('"', '')}", "Helvetica Neue", Helvetica, Arial, sans-serif`
+  ctx.font = fontOf(style)
   ctx.textAlign = style.align
   ctx.textBaseline = 'middle'
   ctx.fillStyle = style.color
+  if (style.shadow) {
+    // Shadows ignore the canvas's own scale.
+    const { a, b } = ctx.getTransform()
+    const k = Math.hypot(a, b) * style.size
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.7)'
+    ctx.shadowBlur = k * 0.16
+    ctx.shadowOffsetY = k * 0.04
+  }
   const lines = wrap(style.text, W * 0.9, s => ctx.measureText(s).width)
   const x = style.align === 'left' ? W * 0.05 : style.align === 'right' ? W * 0.95 : W / 2
   const step = style.size * 1.2

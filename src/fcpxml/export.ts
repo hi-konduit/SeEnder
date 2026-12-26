@@ -233,6 +233,7 @@ export function exportProject(p: Project, src: (a: Asset) => string = defaultSrc
         fontFace: s.bold ? 'Bold' : 'Regular',
         fontColor: colorOf(s.color),
         alignment: s.align,
+        ...(s.shadow && { shadowColor: '0 0 0 0.7', shadowOffset: `${fmt(s.size * 0.04)} 270`, shadowBlurRadius: fmt(s.size * 0.16) }),
       })}/>`]),
     ]
   }

@@ -39,9 +39,21 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
     p.edge && `edge-${p.edge}`, p.limit && `limit-${p.limit}`, w < 14 && 'narrow'].filter(Boolean).join(' ')
   return (
     <div className={cls} data-id={clip.id} style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: w, height: h }}>
-      <div className="tl-name">{clip.name}</div>
+      <div className="tl-name" title={clip.name}>{clip.name}</div>
       {asset && p.span >= 1 && (filmH > 0 || waveH > 0) && (
         <Strips asset={asset} start={clip.start} volumeDb={clip.volumeDb} fps={p.fps} ppf={p.ppf} from={p.from} span={p.span} filmH={filmH} waveH={waveH} />
+      )}
+      {clip.kind !== 'gap' && w >= 30 && (
+        <>
+          {(clip.fadeIn > 0 || clip.fadeOut > 0) && (
+            <svg className="tl-fades" style={{ top: NAME_H }} width={w} height={inner + 2} aria-hidden>
+              {clip.fadeIn > 0 && <path d={`M0 0H${clip.fadeIn * p.ppf}L0 ${inner + 2}z`} />}
+              {clip.fadeOut > 0 && <path d={`M${w} 0H${w - clip.fadeOut * p.ppf}L${w} ${inner + 2}z`} />}
+            </svg>
+          )}
+          <i className="tl-fade" data-fade="fadeIn" title="Drag to fade in" style={{ left: Math.min(w / 2 - 9, Math.max(9, clip.fadeIn * p.ppf)) }} />
+          <i className="tl-fade" data-fade="fadeOut" title="Drag to fade out" style={{ left: Math.max(w / 2 + 9, Math.min(w - 9, w - clip.fadeOut * p.ppf)) }} />
+        </>
       )}
       {p.grade && p.grade !== 'ok' && w >= 18 && <span className={`tl-badge ${p.grade}`} title={p.reasons}>{GRADE_MARK[p.grade]}</span>}
       <i className="tl-grip start" />
