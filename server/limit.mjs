@@ -55,7 +55,8 @@ export class UploadLimit {
     const now = performance.now()
     const turn = Math.max(this.next, now)
     this.next = turn + (bytes / this.rate) * 1000
-    if (turn > now) await new Promise(done => setTimeout(done, turn - now))
+    // Paid for before it goes, so the average never ends up above the limit.
+    await new Promise(done => setTimeout(done, this.next - now))
   }
 }
 

@@ -45,8 +45,9 @@ async function upload(invite: Invite, id: Id, data: Blob, signal: AbortSignal) {
     })
     if (!r.ok) throw new Error(await r.text() || `the server said ${r.status}`)
     at += piece.size
-    if (at >= data.size) return
+    // Waited after the last piece too, so the next file does not start early.
     if (limit) await new Promise(done => setTimeout(done, (piece.size / limit) * 1000 - (Date.now() - started)))
+    if (at >= data.size) return
   }
 }
 

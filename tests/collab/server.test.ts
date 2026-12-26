@@ -132,7 +132,7 @@ describe('the relay', () => {
       answer = says
       const measured = await speed()
       console.log(`game check ${says ?? 'no answer'}: ${Math.round(measured)} KB/s`)
-      if (slow) { expect(measured).toBeLessThan(1600); expect(measured).toBeGreaterThan(900) }
+      if (slow) { expect(measured).toBeLessThanOrEqual(1500); expect(measured).toBeGreaterThan(900) }
       else expect(measured).toBeGreaterThan(10_000)
     }
   }, 30_000)
