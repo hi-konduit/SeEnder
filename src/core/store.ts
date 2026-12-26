@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { createProject, findPlaced, projectDuration } from './ops'
-import type { Id, Project } from './types'
+import type { Asset, Id, Project, ProjectSettings } from './types'
 
 export type Tool = 'select' | 'trim' | 'blade'
 const UNDO_LIMIT = 200
@@ -21,6 +21,11 @@ interface EditorState {
 
   /** Run one edit from ops.ts. One undo step, unless `merge` joins it to the last one (a drag in progress). */
   edit(fn: (p: Project) => Project, merge?: boolean): void
+  /**
+   * Add imported media to the project and to every state in its history, so importing is never an undo step.
+   * `settings`: the frame size and rate the first video gives a project that has none chosen yet.
+   */
+  addAssets(assets: Asset[], settings?: ProjectSettings): void
   undo(): void
   redo(): void
   /** Open another project; clears undo. */
@@ -48,6 +53,18 @@ export const useEditor = create<EditorState>((set, get) => ({
     const next = fn(s.project)
     if (next === s.project) return
     set({ ...settle(next, s), past: merge && s.past.length ? s.past : [...s.past, s.project].slice(-UNDO_LIMIT), future: [] })
+  },
+  addAssets(assets, settings) {
+    const s = get()
+    const before = JSON.stringify(s.project.settings)
+    const added = Object.fromEntries(assets.map(a => [a.id, a]))
+    // A state with clips keeps its own rate: its frame numbers are counted in it.
+    const add = (p: Project): Project => ({
+      ...p,
+      settings: settings && !p.storyline.length && JSON.stringify(p.settings) === before ? settings : p.settings,
+      assets: { ...p.assets, ...added },
+    })
+    set({ project: add(s.project), past: s.past.map(add), future: s.future.map(add) })
   },
   undo() {
     const s = get()

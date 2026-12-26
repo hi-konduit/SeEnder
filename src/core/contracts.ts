@@ -44,6 +44,8 @@ export interface Platform {
   storeProject(p: Project): Promise<void>
   listProjects(): Promise<{ id: Id; name: string; saved: number }[]>
   loadProject(id: Id): Promise<Project | null>
+  /** Remove a project and the media copies no other project uses. `removed`: media taken out of it earlier. */
+  deleteProject(id: Id, removed?: Asset[]): Promise<void>
   /** Desktop only: render with FFmpeg and the graphics card. */
   exportNative?(p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult>
 }

@@ -20,6 +20,10 @@ interface UiState {
   query: string
   kind: KindFilter
   selectedAsset: Id | null
+  /** A browser tile was the last thing clicked: Space and Delete act on it, not on the timeline. */
+  browserFocus: boolean
+  /** The source playing in its tile. `canvas` shows its picture, `at` is how far through the file it is, 0 to 1. */
+  preview: { assetId: Id; canvas: HTMLCanvasElement; at: number } | null
   /** The thumbnail under the pointer: which asset, and the time in its source. */
   skim: { assetId: Id; seconds: number } | null
   marks: Record<Id, Marks>
@@ -29,5 +33,5 @@ interface UiState {
 
 export const useUi = create<UiState>(() => ({
   saved: null, saveError: null, notice: null, projects: [], dialog: null, dropping: false,
-  browserTab: 'media', query: '', kind: 'all', selectedAsset: null, skim: null, marks: {}, drawer: null,
+  browserTab: 'media', query: '', kind: 'all', selectedAsset: null, browserFocus: false, preview: null, skim: null, marks: {}, drawer: null,
 }))

@@ -18,6 +18,8 @@ const PATHS: Record<IconName, ReactNode> = {
   title: <><path d="M3 4h10" /><path d="M8 4v9" /></>,
   reset: <><path d="M3 8a5 5 0 1 0 1.5-3.5" /><path d="M3 2.5v3h3" /></>,
   check: <path d="M3 8.5l3 3 7-7" />,
+  edit: <><path d="M10.5 2.5 13.500 5.5 6 13l-3.500.5.5-3.500z" /><path d="m9 4 3 3" /></>,
+  trash: <><path d="M2.5 4.5h11" /><path d="M6 4.5v-2h4v2" /><path d="M4 4.5l.5 9h7l.5-9" /></>,
   folder: <><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" /></>,
   'panel-left': <><rect x="2" y="2.5" width="12" height="11" rx="1" /><path d="M6 2.5v11" /></>,
   'panel-right': <><rect x="2" y="2.5" width="12" height="11" rx="1" /><path d="M10 2.5v11" /></>,
@@ -25,7 +27,7 @@ const PATHS: Record<IconName, ReactNode> = {
 }
 
 export type IconName = 'undo' | 'redo' | 'import' | 'share' | 'append' | 'insert' | 'connect' | 'search' | 'close' | 'chevron'
-  | 'audio' | 'video' | 'image' | 'title' | 'reset' | 'check' | 'warning' | 'folder' | 'panel-left' | 'panel-right'
+  | 'audio' | 'video' | 'image' | 'title' | 'reset' | 'check' | 'warning' | 'folder' | 'edit' | 'trash' | 'panel-left' | 'panel-right'
 
 /** With no label the icon is decoration and hidden from screen readers; the button around it needs its own label. */
 export function Icon({ name, label, ...rest }: { name: IconName; label?: string } & SVGProps<SVGSVGElement>) {

@@ -163,6 +163,15 @@ export function exportSizes(p: Project): { width: number; height: number; label:
   return all.filter((s, i) => all.findIndex(o => o.width === s.width && o.height === s.height) === i)
 }
 
+/** `name`, or with the first free number after it: "Untitled", "Untitled 2", ... */
+export function uniqueName(name: string, taken: string[]): string {
+  if (!taken.includes(name)) return name
+  const base = name.replace(/^(Untitled) \d+$/, '$1')
+  let n = 2
+  while (taken.includes(`${base} ${n}`)) n++
+  return `${base} ${n}`
+}
+
 /** A file name the user can keep: no slashes or characters that Windows and macOS refuse. */
 export const safeFileName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Untitled'
 

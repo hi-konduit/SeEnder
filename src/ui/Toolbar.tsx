@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEditor } from '../core/store'
-import { importFiles, newProject, openProject, refreshProjects, renameProject } from './actions'
+import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
 import { Icon } from './icons'
 import { useUi } from './uiState'
 import type { Dialog } from './uiState'
@@ -36,10 +36,10 @@ export function Toolbar() {
       </span>
       <div className="tb-group tb-right">
         <button className="btn" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">
-          <Icon name="import" /><span className="lbl">Import XML</span><span className="short">XML</span>
+          <Icon name="import" /><span>Import XML</span>
         </button>
         <button className="btn" aria-label="Export Final Cut XML" onClick={() => openDialog('xml-export')} title="Save the project as a Final Cut Pro .fcpxml file">
-          <Icon name="share" /><span className="lbl">Export XML</span><span className="short">XML</span>
+          <Icon name="share" /><span>Export XML</span>
         </button>
         <button className="btn primary" aria-label="Share: export movie" onClick={() => openDialog('movie')} title="Export a movie file">
           <Icon name="share" /><span className="lbl">Share</span>
@@ -59,6 +59,7 @@ function ProjectName({ name }: { name: string }) {
   useEffect(() => setDraft(name), [name])
   return (
     <input className="project-name" aria-label="Project name" value={draft} spellCheck={false}
+      title={`${name} (click to rename)`} onFocus={e => e.currentTarget.select()}
       onChange={e => setDraft(e.target.value)}
       onKeyDown={e => {
         if (e.key === 'Enter') e.currentTarget.blur()
@@ -75,7 +76,9 @@ function ProjectName({ name }: { name: string }) {
 /** Saved projects, and New project. The list is read from the platform each time it opens. */
 function ProjectMenu() {
   const [open, setOpen] = useState(false)
-  const [newName, setNewName] = useState('Untitled')
+  const [newName, setNewName] = useState('')
+  /** The row being renamed, or asked about before it is deleted. */
+  const [row, setRow] = useState<{ id: string; act: 'rename' | 'delete' } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const projects = useUi(s => s.projects)
   const currentId = useEditor(s => s.project.id)
@@ -94,6 +97,7 @@ function ProjectMenu() {
 
   const toggle = () => {
     if (!open) void refreshProjects()
+    setRow(null)
     setOpen(!open)
   }
 
@@ -106,19 +110,49 @@ function ProjectMenu() {
         <div className="menu" role="menu" aria-label="Projects">
           <div className="menu-title">Saved on this computer</div>
           {projects.length === 0 && <div className="menu-empty dim">None yet</div>}
-          {projects.map(p => (
-            <button key={p.id} role="menuitem" className="menu-row" aria-current={p.id === currentId}
-              onClick={() => { setOpen(false); void openProject(p.id) }}>
-              <span>{p.name}</span>
-              <span className="dim">{p.id === currentId ? 'Open' : new Date(p.saved).toLocaleString()}</span>
-            </button>
-          ))}
+          {projects.map(p => {
+            if (row?.id === p.id && row.act === 'rename') return (
+              <form key={p.id} className="menu-line" onSubmit={e => {
+                e.preventDefault()
+                setRow(null)
+                void renameSaved(p.id, new FormData(e.currentTarget).get('name') as string)
+              }}>
+                <input className="field grow" name="name" aria-label={`New name for ${p.name}`} defaultValue={p.name} autoFocus
+                  onFocus={e => e.currentTarget.select()}
+                  onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRow(null) } }} />
+                <button className="btn" type="submit">Rename</button>
+              </form>
+            )
+            if (row?.id === p.id) return (
+              <div key={p.id} className="menu-line menu-ask" role="group" aria-label={`Delete ${p.name}`}>
+                <span className="grow">Delete “{p.name}” and its media copies? This cannot be undone.</span>
+                <button className="btn danger" onClick={() => { setRow(null); void deleteProject(p.id) }}>Delete</button>
+                <button className="btn" onClick={() => setRow(null)}>Cancel</button>
+              </div>
+            )
+            return (
+              <div key={p.id} className="menu-line">
+                <button role="menuitem" className="menu-row" title={p.name} aria-current={p.id === currentId}
+                  onClick={() => { setOpen(false); void openProject(p.id) }}>
+                  <span className="menu-name">{p.name}</span>
+                  <span className="dim">{p.id === currentId ? 'Open' : new Date(p.saved).toLocaleDateString()}</span>
+                </button>
+                <button className="icon-btn" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setRow({ id: p.id, act: 'rename' })}>
+                  <Icon name="edit" />
+                </button>
+                <button className="icon-btn" aria-label={`Delete ${p.name}`} title="Delete" onClick={() => setRow({ id: p.id, act: 'delete' })}>
+                  <Icon name="trash" />
+                </button>
+              </div>
+            )
+          })}
           <form className="menu-new" onSubmit={e => {
             e.preventDefault()
             setOpen(false)
+            setNewName('')
             void newProject(newName.trim() || 'Untitled')
           }}>
-            <input className="field" aria-label="New project name" value={newName} onChange={e => setNewName(e.target.value)} />
+            <input className="field" aria-label="New project name" placeholder="Untitled" value={newName} onChange={e => setNewName(e.target.value)} />
             <button className="btn" type="submit">New project</button>
           </form>
         </div>

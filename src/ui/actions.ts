@@ -1,10 +1,10 @@
 /** Everything the screen does to the project: each function is one user action, one undo step. */
-import { addAsset, appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, titleClip, updateClip } from '../core/ops'
+import { appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, placeAll, titleClip, updateClip } from '../core/ops'
 import { useEditor } from '../core/store'
-import type { Clip, Id, Project, ProjectSettings } from '../core/types'
+import type { Asset, Clip, Id, Project, ProjectSettings } from '../core/types'
 import { platform } from '../platform'
 import { adoptProject, flushSave, LAST_PROJECT_KEY, messageOf, scheduleSave } from './autosave'
-import { markIn, markOut, markedSpan, matchFirstVideo, skimFrame, type TitlePreset } from './logic'
+import { markIn, markOut, markedSpan, matchFirstVideo, skimFrame, uniqueName, type TitlePreset } from './logic'
 import { useUi } from './uiState'
 
 export type ClipPatch = Partial<Omit<Clip, 'id' | 'kind' | 'start' | 'duration'>>
@@ -17,7 +17,9 @@ export async function importFiles(files?: File[]): Promise<void> {
   try {
     const assets = files ? await platform.addFiles(files) : await platform.pickMedia()
     if (assets.length === 0) return
-    useEditor.getState().edit(p => assets.reduce((q, a) => addAsset(q, a), matchFirstVideo(p, assets)))
+    const ed = useEditor.getState()
+    const matched = matchFirstVideo(ed.project, assets)
+    ed.addAssets(assets, matched === ed.project ? undefined : matched.settings)
   } catch (e) {
     notify(`Import failed: ${messageOf(e)}`)
   }
@@ -35,6 +37,21 @@ export function placeAsset(mode: Placement, assetId: Id | null) {
   const at = ed.playhead
   ed.edit(q => mode === 'append' ? appendClips(q, [clip]) : mode === 'insert' ? insertClips(q, [clip], at) : connectClip(q, clip, at))
   if (findPlaced(useEditor.getState().project, clip.id)) ed.select([clip.id])
+}
+
+/** Take media out of the browser. Not while clips use it; Undo brings it back. */
+export function deleteMedia(assetId: Id) {
+  const ed = useEditor.getState()
+  const asset = ed.project.assets[assetId]
+  if (!asset) return
+  const uses = placeAll(ed.project).filter(c => c.clip.assetId === assetId).length
+  if (uses) return notify(`“${asset.name}” was not deleted: ${uses === 1 ? '1 clip uses' : `${uses} clips use`} it on the timeline.`)
+  // Its stored bytes stay: Undo must be able to bring it back. Deleting the project erases them.
+  ed.edit(p => {
+    const { [assetId]: _gone, ...assets } = p.assets
+    return { ...p, assets }
+  })
+  useUi.setState({ selectedAsset: null, skim: null })
 }
 
 /** I or O: set the in or out point at the thumbnail the pointer is over. */
@@ -112,16 +129,64 @@ export async function openProject(id: Id): Promise<void> {
   }
 }
 
+/** Every project name in use. */
+async function takenNames(): Promise<string[]> {
+  return (await platform.listProjects().catch(() => [])).map(p => p.name)
+}
+
 export async function newProject(name: string): Promise<void> {
   if (!(await flushSave())) return notify(`Not created: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim())
-  adoptProject(createProject(name), false)
+  adoptProject(createProject(uniqueName(name, await takenNames())), false)
 }
 
 /** Open a project made by something else (an imported file). The open one is saved first. */
 export async function openImported(p: Project): Promise<boolean> {
   if (!(await flushSave())) { notify(`Not opened: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim()); return false }
-  adoptProject(p, false)
+  adoptProject({ ...p, name: uniqueName(p.name, await takenNames()) }, false)
   return true
+}
+
+/** Rename any saved project. For the open one this is an ordinary edit. */
+export async function renameSaved(id: Id, name: string): Promise<void> {
+  const t = name.trim()
+  if (!t) return
+  try {
+    if (id === useEditor.getState().project.id) {
+      renameProject(t)
+      await flushSave()
+    } else {
+      const p = await platform.loadProject(id)
+      if (!p) return notify('That project is gone from this computer.')
+      if (p.name !== t) await platform.storeProject({ ...p, name: t })
+    }
+  } catch (e) {
+    notify(`Could not rename the project: ${messageOf(e)}`)
+  }
+  await refreshProjects()
+}
+
+/** Delete a saved project. When it is the open one, the newest other project opens, or a new one. */
+export async function deleteProject(id: Id): Promise<void> {
+  const stored = await flushSave()
+  const ed = useEditor.getState()
+  const open = id === ed.project.id
+  if (!stored && !open) return notify(`Not deleted: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim())
+  try {
+    let removed: Asset[] = []
+    if (open) {
+      removed = [ed.project, ...ed.past, ...ed.future].flatMap(p => Object.values(p.assets))
+      const others = (await platform.listProjects()).filter(p => p.id !== id)
+      let next: Project | null = null
+      for (const other of others) if ((next = await platform.loadProject(other.id).catch(() => null))) break
+      // Switch first, so that nothing saves the old one again.
+      adoptProject(next ?? createProject(uniqueName('Untitled', others.map(p => p.name))), !!next)
+      if (!next) await flushSave()
+    }
+    await platform.deleteProject(id, removed)
+  } catch (e) {
+    notify(`Could not delete the project: ${messageOf(e)}`)
+  }
+  await refreshProjects()
 }
 
 let booted = false
@@ -140,6 +205,9 @@ export async function startApp(): Promise<void> {
     }
   }
   if (!opened) {
+    const p = useEditor.getState().project
+    const name = uniqueName(p.name, await takenNames())
+    if (name !== p.name) adoptProject({ ...p, name }, false)
     useUi.setState({ saved: null })
     scheduleSave()
   }

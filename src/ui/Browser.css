@@ -30,6 +30,12 @@ kbd { margin-left: 4px; padding: 0 3px; font: 10px/14px ui-monospace, monospace;
 .title-meta { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
 .hint { margin: 0; font-size: 11px; }
 
+.playing-picture { position: absolute; inset: 0; pointer-events: none; }
+.play-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--playhead); pointer-events: none; }
+.tile-menu { position: fixed; z-index: 95; width: 140px; padding: 4px; display: flex; flex-direction: column; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 6px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); }
+.tile-menu button { min-height: 28px; padding: 4px 8px; text-align: left; background: transparent; border: 0; border-radius: 3px; cursor: default; }
+.tile-menu button:hover { background: var(--accent); color: #fff; }
+
 /* Narrow screens: the browser opens as a drawer from the toolbar. */
 @media (max-width: 999px) {
   .browser { display: none; }

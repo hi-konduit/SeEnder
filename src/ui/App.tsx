@@ -12,6 +12,7 @@ import { Toolbar } from './Toolbar'
 import { useUi } from './uiState'
 import './controls.css'
 import './App.css'
+import './touch.css'
 
 /** Final Cut's layout: browser, viewer and inspector on top, the timeline below. The eval bar stands beside the viewer. */
 export function App() {

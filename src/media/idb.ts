@@ -20,5 +20,6 @@ export function database(name: string, store: string, keyPath: string) {
     get: <T>(key: string) => run<T | undefined>('readonly', s => s.get(key)),
     all: <T>() => run<T[]>('readonly', s => s.getAll()),
     put: (value: unknown) => run<void>('readwrite', s => s.put(value)),
+    remove: (key: string) => run<void>('readwrite', s => s.delete(key)),
   }
 }
