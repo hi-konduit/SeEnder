@@ -8,13 +8,16 @@ import { ear, trackOfAnalysis, trackOfPeaks, type Ear, type Ears } from './ears'
 
 const heard = new Map<Id, Ear | null>()
 const asked = new Set<Id>()
+/** Every open panel, told when a file has been heard. Not only the one that asked: it may be closed by then. */
+const panels = new Set<() => void>()
 
 export function useEars(project: Project, measuring: number): { ears: Ears; waiting: number } {
   const [round, setRound] = useState(0)
   const ids = useMemo(() => [...new Set(everyClip(project).flatMap(c => (c.assetId && project.assets[c.assetId]?.hasAudio ? [c.assetId] : [])))].sort().join(' '), [project])
 
   useEffect(() => {
-    let alive = true
+    const tell = () => setRound(r => r + 1)
+    panels.add(tell)
     for (const id of ids.split(' ').filter(Boolean)) {
       const asset = project.assets[id]
       if (!asset || asked.has(id)) continue
@@ -22,9 +25,9 @@ export function useEars(project: Project, measuring: number): { ears: Ears; wait
       void getPeaks(asset).then(
         peaks => { heard.set(id, peaks ? ear(trackOfPeaks(peaks)) : null); if (!peaks) asked.delete(id) },
         () => { heard.set(id, null); asked.delete(id) },
-      ).finally(() => { if (alive) setRound(r => r + 1) })
+      ).finally(() => panels.forEach(f => f()))
     }
-    return () => { alive = false }
+    return () => { panels.delete(tell) }
     // The media too: a file that was missing may be here now.
   }, [ids, project.assets])
 

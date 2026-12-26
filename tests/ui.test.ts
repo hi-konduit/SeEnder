@@ -94,6 +94,16 @@ describe('adopting picked media', () => {
     expect(q.storyline[0].assetId).toBe('new')
     expect(q.storyline[0].duration).toBe(60)
   })
+  it('also inside compound clips', () => {
+    let p: Project = ops.createProject('t')
+    const old = asset('old', 10, 'video', 'clip.mov')
+    p = ops.appendClips(ops.addAsset(p, old), [ops.clipFromAsset(p, old, 0, 60)])
+    const { transition: _t, ...inner } = p.storyline[0]
+    p = { ...p, compounds: { c: { id: 'c', name: 'Group', storyline: [{ ...inner, connected: [{ ...ops.clipFromAsset(p, old, 0, 20), offset: 5, lane: 1 }] }] } } }
+    const q = adoptMedia(p, [{ assetId: 'old', asset: asset('new', 10, 'video', 'clip.mov') }])
+    const [first] = q.compounds!.c.storyline
+    expect([first.assetId, first.connected[0].assetId]).toEqual(['new', 'new'])
+  })
   it('keeps unmatched media as it was, offline', () => {
     let p: Project = ops.createProject('t')
     const old = asset('old', 10)

@@ -9,6 +9,7 @@ import {
   toggleEnabled,
 } from '../ui/clipActions'
 import { useControls } from '../ui/controlState'
+import { useUi } from '../ui/uiState'
 import { bladeAt, nextCut, nudgeEdge, shuttle } from './math'
 
 /** The chosen edit: an edge to trim, the cut after a clip to roll (edge 'end'), or a clip to slip. */
@@ -43,7 +44,10 @@ export function toggleDissolve(notice: (text: string) => void) {
     trimmed ||= made.trimmed
     return made.project
   }, p))
-  if (useEditor.getState().project === s.project) notice('A cross dissolve needs a clip right after this one')
+  if (useEditor.getState().project === s.project) {
+    const next = chosen.some(i => { const n = s.project.storyline[s.project.storyline.indexOf(i) + 1]; return i.kind !== 'gap' && n && n.kind !== 'gap' })
+    notice(next ? 'These clips are too short for a cross dissolve' : 'A cross dissolve needs a clip right after this one')
+  }
   else if (trimmed) notice('The clips were shortened a little to make room for the dissolve')
 }
 
@@ -69,7 +73,8 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
       case 'z': if (e.shiftKey) s.redo(); else s.undo(); return true
       case '=': case '+': cmd.zoomBy(1.4); return true
       case '-': case '_': cmd.zoomBy(1 / 1.4); return true
-      case 'a': s.select(e.shiftKey ? [] : ops.placeAll(s.project).map(c => c.clip.id)); cmd.setEdge(null); return true
+      // The clips are what the next Delete is for, not a tile that was clicked before.
+      case 'a': useUi.setState({ browserFocus: false }); s.select(e.shiftKey ? [] : ops.placeAll(s.project).map(c => c.clip.id)); cmd.setEdge(null); return true
       case 'b': s.edit(p => bladeAt(p, s.playhead, s.selection)); return true
       case 'c': return copySelection()
       case 'x': return cutSelection()

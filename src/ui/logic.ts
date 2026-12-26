@@ -1,7 +1,7 @@
 /** Pure helpers for the browser, the titles and the file matching. No React, no store. */
 import { assetFrames, createProject } from '../core/ops'
 import { fpsOf, toFrames } from '../core/time'
-import type { Asset, AssetKind, Id, Project, Rational, TitleStyle } from '../core/types'
+import type { Asset, AssetKind, Id, Project, Rational, StoryItem, TitleStyle } from '../core/types'
 import { clampTo } from './numbers'
 
 /** What a dragged asset carries in dataTransfer. The value is the asset id. */
@@ -83,7 +83,9 @@ export function adoptMedia(p: Project, found: { assetId: Id; asset: Asset }[]): 
     return repl ? { ...c, assetId: repl.id } : c
   }
   for (const f of found) assets[f.asset.id] = f.asset
-  return { ...p, assets, storyline: p.storyline.map(i => ({ ...remap(i), connected: i.connected.map(remap) })) }
+  const follow = (items: StoryItem[]) => items.map(i => ({ ...remap(i), connected: i.connected.map(remap) }))
+  const compounds = p.compounds && Object.fromEntries(Object.entries(p.compounds).map(([id, c]) => [id, { ...c, storyline: follow(c.storyline) }]))
+  return { ...p, assets, storyline: follow(p.storyline), ...(compounds && { compounds }) }
 }
 
 // ---------------------------------------------------------------- titles and project choices

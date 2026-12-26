@@ -52,6 +52,15 @@ function layer(p: Project, clip: Clip, at: number, frame: number, fades: { in: b
   return found
 }
 
+/** The file and its frame that stand for the picture at a frame, looking into compounds: for filmstrips. */
+export function mainPicture(layers: Layer[]): { assetId: Id; sourceFrame: number } | null {
+  for (const l of [...layers].reverse()) {
+    if (l.inner) { const found = mainPicture(l.inner); if (found) return found }
+    else if (l.assetId) return { assetId: l.assetId, sourceFrame: l.sourceFrame }
+  }
+  return null
+}
+
 /** Bottom first: the lanes below the storyline, the storyline, the lanes above. */
 export function layersAt(p: Project, frame: number, inside = new Set<Id>()): Layer[] {
   const found: { lane: number; layer: Layer }[] = []

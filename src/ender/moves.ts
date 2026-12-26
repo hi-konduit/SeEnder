@@ -56,6 +56,23 @@ function beat(talk: Talk, near: number, reach: number, lo: number, hi: number): 
   return Math.round(near)
 }
 
+/**
+ * No title is left standing on black: one that was over the picture ends with it. Null when it could no longer be read.
+ */
+function titlesOnPicture(before: Project, after: Project): Project | null {
+  const end = (p: Project) => placeAll(p).reduce((n, c) => (c.clip.enabled && c.clip.kind !== 'title' && c.clip.kind !== 'gap' && c.clip.use !== 'audio' && (c.clip.kind === 'compound' || p.assets[c.clip.assetId!]?.hasVideo !== false) ? Math.max(n, c.at + c.clip.duration) : n), 0)
+  const was = end(before), now = end(after)
+  const covered = new Set(placeAll(before).filter(c => c.at + c.clip.duration <= was).map(c => c.clip.id))
+  let q = after
+  for (const { clip, at, lane } of placeAll(after)) {
+    const over = at + clip.duration - now
+    if (clip.kind !== 'title' || !lane || over <= 0 || !covered.has(clip.id)) continue
+    if (clip.duration - over < Math.min(clip.duration, fpsOf(after.settings.fps))) return null
+    q = trimClip(q, clip.id, 'end', -over)
+  }
+  return q
+}
+
 const zoomIn = (p: Project, id: Id): Project => {
   const c = placeAll(p).find(x => x.clip.id === id)!.clip
   const from = c.transform.scale
@@ -111,7 +128,7 @@ function tries(p: Project, target: PlacedClip, grade: ClipGrade, context: Contex
   const id = clip.id, d = clip.duration, end = at + d
   const profile = PROFILES[filmKind(p, projectDuration(p) / fps)]
   const out: Edit[] = []
-  const add = (does: string, apply: (p: Project) => Project) => out.push({ does, apply })
+  const add = (does: string, apply: (p: Project) => Project) => out.push({ does, apply: q => titlesOnPicture(q, apply(q)) ?? q })
   const spoken = talk.talking.subarray(at, end).includes(1)
   const picture = pictureClip(p, target)
 
@@ -259,9 +276,19 @@ export function* findCards(p: Project, context: Context): Generator<Card[] | und
   const state = stateOf(p, context)
   const talk = listen(p, context.ears, context.choices)
   const cards: Card[] = []
-  for (const grade of state.report.clips.filter(marked).sort(worstFirst)) {
+  const placed = new Map(placeAll(p).map(c => [c.clip.id, c]))
+  const bad = state.report.clips.filter(marked).sort(worstFirst)
+  // A title over a marked picture says the same thing a second time.
+  const repeats = (g: ClipGrade) => {
+    const t = placed.get(g.clipId)
+    return t?.clip.kind === 'title' && bad.some(o => {
+      const c = placed.get(o.clipId)
+      return c && c.clip.kind !== 'title' && c.at < t.at + t.clip.duration && c.at + c.clip.duration > t.at && o.reasons[0] === g.reasons[0]
+    })
+  }
+  for (const grade of bad) {
     const card = yield* cardFor(state, grade, context, talk)
-    if (card) { cards.push(card); yield [...cards] }
+    if (card && (card.edit || !repeats(grade))) { cards.push(card); yield [...cards] }
   }
   return cards
 }

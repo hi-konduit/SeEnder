@@ -4,7 +4,7 @@ import { appendClips, clipFromAsset, connectClip, createProject, findPlaced, ins
 import { useEditor } from '../core/store'
 import type { Asset, Clip, Id, Project, ProjectSettings } from '../core/types'
 import { platform } from '../platform'
-import { adoptProject, flushSave, LAST_PROJECT_KEY, messageOf, scheduleSave } from './autosave'
+import { adoptProject, flushSave, LAST_PROJECT_KEY, messageOf, rescued, scheduleSave } from './autosave'
 import { markIn, markOut, markedSpan, matchFirstVideo, skimFrame, uniqueName, type TitlePreset } from './logic'
 import { useUi } from './uiState'
 
@@ -205,14 +205,16 @@ export async function startApp(): Promise<void> {
   if (last) {
     try {
       const p = await platform.loadProject(last)
-      if (p) { adoptProject(p, true); opened = true }
+      const kept = rescued(last)
+      if (kept) { adoptProject(kept, false); scheduleSave(); opened = true }
+      else if (p) { adoptProject(p, true); opened = true }
     } catch (e) {
       notify(`Could not reopen the last project: ${messageOf(e)}`)
     }
   }
   if (!opened) {
     const p = useEditor.getState().project
-    const name = uniqueName(p.name, await takenNames())
+    const name = uniqueName(p.name, (await platform.listProjects().catch(() => [])).map(x => x.name))
     if (name !== p.name) adoptProject({ ...p, name }, false)
     useUi.setState({ saved: null })
     scheduleSave()

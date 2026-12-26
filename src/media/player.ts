@@ -171,7 +171,7 @@ export class Player {
       if (elapsed >= 0) {
         const moved = Math.floor(elapsed * fpsOf(s.project.settings.fps) * Math.abs(this.run.rate) + 1e-6)
         const frame = this.run.from + Math.sign(this.run.rate) * moved
-        if (frame >= duration || (this.run.rate < 0 && frame <= 0)) {
+        if (this.run.rate > 0 ? frame >= duration : frame <= 0) {
           this.own = frame <= 0 ? 0 : duration
           s.seek(this.own)
           s.setRate(0)
@@ -194,6 +194,8 @@ export class Player {
     this.rendering = true
     try {
       const scene = await this.compositor.prepare(project, frame)
+      // Closed meanwhile: its frames are closed too, and another player has the canvas.
+      if (this.disposed) return
       if (this.canvas.width !== width || this.canvas.height !== height) Object.assign(this.canvas, { width, height })
       this.compositor.draw(this.ctx, scene)
       this.shown = { project, frame }

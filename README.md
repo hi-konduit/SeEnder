@@ -55,6 +55,7 @@ npx tauri dev        # the Linux app; needs Rust, FFmpeg and webkit2gtk-4.1
 npm test             # the model, the grader, sound, picture and XML
 npm run test:e2e     # the whole editor in Chromium, at three widths; needs ffmpeg
 node tests/e2e/ender.mjs            # the assistant, with real footage
+node tests/e2e/full.mjs build         # a whole film with your own footage folder (SEENDER_PACK); the other stages are at the top of the file
 node tests/multiplayer/run.mjs      # three browsers in one shared project
 node tests/desktop/light-and-backup.mjs  # light copies and backup in the Linux app, against a pretend Drive
 node tests/desktop/run.mjs  # the real Linux app, driven by WebKitWebDriver; see the top of the file

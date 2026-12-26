@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { GRADE_MARK, type Grade } from '../core/contracts'
 import { sourceFrame, sourceTime } from '../core/retime'
 import { fpsOf } from '../core/time'
-import type { Asset, Clip, Rational, Retime } from '../core/types'
+import type { Asset, Clip, Project, Rational, Retime } from '../core/types'
+import { layersAt, mainPicture } from '../media/layers'
 import { KeyLayer, SpeedBar } from './overlays'
 import { peaksFor, thumbnailFor } from './media'
 
@@ -12,6 +13,8 @@ export const BAR_H = 12
 export interface ClipViewProps {
   clip: Clip
   asset?: Asset
+  /** For a compound clip: the project its picture is found in. */
+  project?: Project
   fps: Rational
   lane: number
   x: number
@@ -39,7 +42,8 @@ export interface ClipViewProps {
 
 export const ClipView = memo(function ClipView(p: ClipViewProps) {
   const { clip, asset, w, h } = p
-  const picture = !!asset?.hasVideo && clip.use !== 'audio'
+  const compound = clip.kind === 'compound' && clip.use !== 'audio' ? p.project : undefined
+  const picture = (!!asset?.hasVideo && clip.use !== 'audio') || !!compound
   const sound = !!asset?.hasAudio && clip.use !== 'video'
   const kind = clip.kind === 'gap' ? 'gap' : clip.kind === 'title' ? 'title' : clip.kind === 'compound' ? 'compound' : picture || (!sound && asset?.hasVideo) ? 'video' : 'audio'
   // A retimed clip carries its speed bar on top. A low lane has no room for both: the bar stands in for the name.
@@ -62,6 +66,9 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
       )}
       {asset && p.span >= 1 && (filmH > 0 || waveH > 0) && (
         <Strips asset={asset} start={clip.start} retime={clip.retime} top={top} volumeDb={clip.volumeDb} fps={p.fps} ppf={p.ppf} from={p.from} span={p.span} filmH={filmH} waveH={waveH} />
+      )}
+      {compound && p.span >= 1 && filmH > 0 && (
+        <CompoundFilm clip={clip} compounds={compound.compounds} assets={compound.assets} project={compound} top={top} ppf={p.ppf} from={p.from} span={p.span} filmH={filmH} />
       )}
       {clip.kind !== 'gap' && w >= 30 && (
         <>
@@ -86,12 +93,8 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
   )
 })
 
-interface StripProps { asset: Asset; start: number; retime?: Retime; top: number; volumeDb: number; fps: Rational; ppf: number; from: number; span: number; filmH: number; waveH: number }
-
-/** Filmstrip and waveform, painted on canvas at the screen's own resolution, only where the clip can be seen. */
-const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, ppf, from, span, filmH, waveH }: StripProps) {
-  const film = useRef<HTMLCanvasElement>(null)
-  const wave = useRef<HTMLCanvasElement>(null)
+/** Paints again when a picture or waveform that was asked for has come. */
+function useRedraw() {
   const [version, setVersion] = useState(0)
   const alive = useRef(true)
   const queued = useRef(0)
@@ -108,6 +111,48 @@ const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, 
     const t = setTimeout(() => setVersion(v => v + 1), 2500)
     return () => clearTimeout(t)
   }, [version])
+  return { version, redraw }
+}
+
+interface StripProps { asset: Asset; start: number; retime?: Retime; top: number; volumeDb: number; fps: Rational; ppf: number; from: number; span: number; filmH: number; waveH: number }
+
+interface FilmProps { clip: Clip; compounds: Project['compounds']; assets: Project['assets']; project: Project; top: number; ppf: number; from: number; span: number; filmH: number }
+
+/** The filmstrip of a compound clip: what is on top inside it, in tiles of the film's own shape. */
+const CompoundFilm = memo(function CompoundFilm({ clip, project, top, ppf, from, span, filmH }: FilmProps) {
+  const film = useRef<HTMLCanvasElement>(null)
+  const { version, redraw } = useRedraw()
+  useLayoutEffect(() => {
+    const canvas = film.current!
+    const dpr = window.devicePixelRatio || 1
+    canvas.width = Math.round(span * dpr)
+    canvas.height = Math.round(filmH * dpr)
+    const g = canvas.getContext('2d')!
+    const rate = fpsOf(project.settings.fps)
+    const tile = filmH * (project.settings.width / project.settings.height)
+    const inside = { ...project, storyline: project.compounds?.[clip.compoundId!]?.storyline ?? [] }
+    for (let k = Math.floor(from / tile); k * tile < from + span; k++) {
+      const found = mainPicture(layersAt(inside, Math.floor(sourceFrame(clip, (k * tile) / ppf)), new Set([clip.compoundId!])))
+      const asset = found && project.assets[found.assetId]
+      if (!asset) continue
+      const seconds = asset.kind === 'image' ? 0 : Math.max(0, Math.min(found.sourceFrame / rate, asset.seconds - 1 / rate))
+      const bitmap = thumbnailFor(asset, seconds, canvas.height, redraw)
+      if (!bitmap) continue
+      const x = Math.round((k * tile - from) * dpr), w = Math.ceil(tile * dpr)
+      // Fills the tile; what sticks out is cut off, evenly on both sides.
+      const part = Math.min(1, w / canvas.height / (bitmap.width / bitmap.height))
+      const tall = Math.min(1, bitmap.width / bitmap.height / (w / canvas.height))
+      g.drawImage(bitmap, (bitmap.width * (1 - part)) / 2, (bitmap.height * (1 - tall)) / 2, bitmap.width * part, bitmap.height * tall, x, 0, w, canvas.height)
+    }
+  }, [clip, project.compounds, project.assets, project.settings, ppf, from, span, filmH, version, redraw])
+  return <canvas ref={film} className="tl-film" style={{ left: from, top, width: span, height: filmH }} />
+}, (a, b) => (Object.keys(a) as (keyof FilmProps)[]).every(k => k === 'project' ? a.project.settings === b.project.settings : a[k] === b[k]))
+
+/** Filmstrip and waveform, painted on canvas at the screen's own resolution, only where the clip can be seen. */
+const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, ppf, from, span, filmH, waveH }: StripProps) {
+  const film = useRef<HTMLCanvasElement>(null)
+  const wave = useRef<HTMLCanvasElement>(null)
+  const { version, redraw } = useRedraw()
 
   useLayoutEffect(() => {
     const rate = fpsOf(fps)

@@ -732,6 +732,7 @@ export function Timeline() {
               const pick = picked?.id === c.clip.id ? picked : null
               return (
                 <ClipView key={c.clip.id} clip={c.clip} asset={c.clip.assetId ? shown.assets[c.clip.assetId] : undefined}
+                  project={c.clip.kind === 'compound' ? shown : undefined}
                   fps={shown.settings.fps} lane={c.lane} x={x} y={laneTop(layout, c.lane)} w={w} h={laneHeight(c.lane)} ppf={ppf}
                   from={from} span={Math.max(0, Math.ceil(Math.min(w, hi - x)) - from)}
                   selected={chosen.has(c.clip.id)} dragged={!!preview?.ids.includes(c.clip.id)}

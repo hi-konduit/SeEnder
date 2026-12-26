@@ -154,6 +154,19 @@ describe('best move', () => {
     expect(card.after).toBeGreaterThan(card.before)
   })
 
+  it('takes the title along when it shortens the last picture, and says a thing once', () => {
+    const m = make([lively('a'), file('dead', 9, { motion: 0.001, db: () => -90 })])
+    let p = ops.appendClips(m.p, [m.clip(0, 0, 60), m.clip(1)])
+    p = ops.connectClip(p, ops.titleClip(p, 'The end', {}, 6), 120, 1)
+    const all = cards(m, p)
+    expect(all.some(c => c.edit)).toBe(true)
+    for (const c of all) if (c.result) {
+      const picture = c.result.storyline.reduce((n, i) => n + i.duration, 0)
+      for (const t of ops.placeAll(c.result)) if (t.clip.title?.text === 'The end') expect(t.at + t.clip.duration, c.edit!.does).toBeLessThanOrEqual(picture)
+    }
+    expect(all.filter(c => !c.edit && p.storyline.every(i => i.id !== c.clipId))).toEqual([])
+  })
+
   it('cuts the dead air in talking', () => {
     const m = make([file('talk', 12, { motion: 0.02, db: s => (s % 6 < 2 ? -16 + 6 * Math.sin(s * 9) : -90) })])
     const p = ops.appendClips(m.p, [m.clip(0)])
