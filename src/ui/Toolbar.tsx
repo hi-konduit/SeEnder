@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEditor } from '../core/store'
+import { EnderButton } from '../ender/EnderButton'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
 import { Icon } from './icons'
 import { useUi } from './uiState'
@@ -35,6 +36,7 @@ export function Toolbar() {
         {saved ? 'Saved' : saveError ? `Not saved: ${saveError}` : 'Saving…'}
       </span>
       <div className="tb-group tb-right">
+        <EnderButton />
         <button className="btn" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">
           <Icon name="import" /><span>Import XML</span>
         </button>

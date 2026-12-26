@@ -1,0 +1,46 @@
+.ender-panel { position: fixed; top: 41px; right: 0; bottom: 0; width: 360px; z-index: 40; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--edge); color: var(--text); outline: none; }
+.ender-panel > header { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.ender-score { margin-left: auto; font-variant-numeric: tabular-nums; }
+.ender-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 16px; }
+.ender-panel h3 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); }
+.ender-panel p { margin: 4px 0; overflow-wrap: anywhere; }
+.ender-panel button { min-height: 26px; padding: 0 9px; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 4px; color: var(--text); cursor: default; }
+.ender-panel button:hover:not(:disabled) { background: var(--hover); }
+.ender-panel button:disabled { opacity: 0.45; }
+.ender-panel button.ender-primary { background: var(--accent); border-color: transparent; color: #fff; }
+.ender-panel .ender-close { min-width: 26px; padding: 0; }
+.ender-panel input:not([type='checkbox']), .ender-panel select { min-height: 26px; min-width: 0; padding: 0 6px; background: var(--field); border: 1px solid var(--edge); border-radius: 3px; color: var(--text); }
+.ender-panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
+.ender-panel label input[type='number'] { width: 70px; }
+.ender-panel details label > :last-child { width: 180px; }
+.ender-panel label.ender-check { justify-content: flex-start; overflow-wrap: anywhere; }
+.ender-panel label.ender-check input { width: auto; }
+.ender-panel summary { margin: 6px 0; color: var(--dim); }
+.ender-panel form { display: flex; gap: 6px; }
+.ender-panel form input { flex: 1; }
+.ender-note { color: var(--dim); font-size: 11px; }
+.ender-said { white-space: pre-wrap; }
+.ender-warning { color: var(--blunder); }
+.ender-cards, .ender-spans { list-style: none; margin: 6px 0; padding: 0; }
+.ender-cards li { padding: 7px 8px; margin-bottom: 6px; background: var(--panel-2); border: 1px solid var(--edge); border-left: 3px solid var(--slow); border-radius: 4px; }
+.ender-cards li.blunder { border-left-color: var(--blunder); }
+.ender-numbers { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ender-wrong { font-weight: 600; }
+.ender-row { display: flex; gap: 6px; margin-top: 6px; }
+.ender-spans li { display: flex; gap: 6px; margin-bottom: 4px; }
+.ender-spans .ender-time { flex: 1; text-align: left; font-variant-numeric: tabular-nums; }
+.ender-done { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 4px; }
+
+/* Wide windows: the editor makes room, so nothing hides under the panel. */
+@media (min-width: 1200px) {
+  body:has(.ender-panel) .app { margin-right: 360px; }
+  .ender-panel { top: 0; }
+}
+@media (max-width: 999px), (pointer: coarse) {
+  .ender-panel button, .ender-panel input:not([type='checkbox']), .ender-panel select { min-height: 32px; }
+  .ender-panel .ender-close { min-width: 32px; }
+}
+/* Phones: a sheet from the bottom, with the viewer still in sight above it. */
+@media (max-width: 599px) {
+  .ender-panel { top: auto; left: 0; width: auto; height: 68vh; border-left: 0; border-top: 1px solid var(--edge); border-radius: 10px 10px 0 0; box-shadow: 0 -8px 24px rgb(0 0 0 / 0.4); }
+}
