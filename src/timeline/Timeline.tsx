@@ -7,6 +7,7 @@ import * as ops from '../core/ops'
 import { useEditor } from '../core/store'
 import { fpsOf, timecode } from '../core/time'
 import type { Id, Project } from '../core/types'
+import { Presence } from '../collab/Presence'
 import { useRetention } from '../retention'
 import { ClipView } from './ClipView'
 import { Header } from './Header'
@@ -402,13 +403,14 @@ export function Timeline() {
     const { clip } = ops.findPlaced(base, id)!
     s.select([id])
     const layout = now.current.layout
-    let result: Project | null = null
+    let result = -1
     lastKey.current = ''
     track(e, (p, dragged) => {
       if (!dragged) return
       const by = Math.round((p.clientX - e.clientX) / useEditor.getState().pxPerFrame) * (side === 'fadeIn' ? 1 : -1)
       const frames = Math.max(0, Math.min(clip.duration - clip[side === 'fadeIn' ? 'fadeOut' : 'fadeIn'], clip[side] + by))
-      const next = result = ops.updateClip(base, id, { [side]: frames })
+      result = frames
+      const next = ops.updateClip(base, id, { [side]: frames })
       setPreview(String(frames), () => ({ project: next, ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
       const tip = tipEl.current!
       const r = body.current!.getBoundingClientRect()
@@ -416,7 +418,7 @@ export function Timeline() {
       tip.className = 'tl-tip'
       tip.style.display = 'block'
       tip.style.transform = `translate(${Math.max(4, Math.min(r.width - tip.offsetWidth - 4, p.clientX - r.left - tip.offsetWidth / 2))}px, ${Math.max(2, p.clientY - r.top - 34)}px)`
-    }, dragged => { if (dragged && result) { const done = result; useEditor.getState().edit(() => done) } }, () => {})
+    }, dragged => { if (dragged && result >= 0) useEditor.getState().edit(q => ops.updateClip(q, id, { [side]: result })) }, () => {})
   }
 
   const startTrim = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id, side: 'start' | 'end') => {
@@ -593,6 +595,7 @@ export function Timeline() {
           <div ref={snapEl} className="tl-snap" data-testid="snapline" />
           <div ref={cutEl} className="tl-cut" data-testid="cutline" />
         </div>
+        <Presence scroller={scroller} layout={layout} />
         {ghost && <div ref={ghostEl} className="tl-ghost" style={{ width: ghost.w, height: ghost.h, maxWidth: DOWN_H * 12 }}>{ghost.name}</div>}
         <div ref={tipEl} className="tl-tip" />
         {notice && <div className="tl-notice">{notice}</div>}
