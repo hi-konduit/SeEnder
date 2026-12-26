@@ -4,9 +4,12 @@
  * partial. All numbers are in tuning.ts.
  */
 import type { AssetAnalysis, ClipGrade, RetentionReport } from '../core/contracts'
+import { transformAt, valueAt } from '../core/animate'
 import { placeAll } from '../core/ops'
+import { sourceFrame, sourceTime } from '../core/retime'
 import { fpsOf } from '../core/time'
 import type { Clip, Id, PlacedClip, Project, StoryItem } from '../core/types'
+import { flatten, type Part } from './flat'
 import { PROFILES, T, type Kind } from './tuning'
 
 export const whiteOf = (pawns: number) => 1 / (1 + Math.exp(-T.barSlope * pawns))
@@ -38,11 +41,27 @@ function runs(on: Uint8Array): Int32Array {
 
 const continues = (a: StoryItem, b: StoryItem) =>
   a.kind === 'media' && b.kind === 'media' && a.assetId === b.assetId && a.enabled === b.enabled && a.use === b.use &&
-  Math.abs(a.start + a.duration - b.start) <= 1 &&
-  a.transform.x === b.transform.x && a.transform.y === b.transform.y &&
-  a.transform.scale === b.transform.scale && a.transform.rotation === b.transform.rotation
+  Math.abs(a.start + a.duration - b.start) <= 1 && sameSpeed(a, b) && sameFrame(a, b)
 
-interface Span { placed: PlacedClip; a: number; b: number }
+const sameSpeed = (a: Clip, b: Clip) => a.retime === b.retime || JSON.stringify(a.retime?.points) === JSON.stringify(b.retime?.points)
+
+/** The picture sits the same on both sides of the cut. */
+function sameFrame(a: Clip, b: Clip) {
+  const x = a.keys ? transformAt(a, a.duration) : a.transform, y = b.keys ? transformAt(b, 0) : b.transform
+  const near = (m: number, n: number) => Math.abs(m - n) < 0.005
+  return near(x.x, y.x) && near(x.y, y.y) && near(x.scale, y.scale) && near(x.rotation, y.rotation)
+}
+
+const MOVES = ['x', 'y', 'scale', 'rotation'] as const
+
+/** What keyframes move the picture by between two frames of the clip, in the units of measured motion. */
+function keyMotion(c: Clip, from: number, to: number): number {
+  if (!c.keys || !MOVES.some(m => c.keys![m])) return 0
+  const a = transformAt(c, from), b = transformAt(c, to)
+  return T.keyMotion * (Math.abs(b.scale - a.scale) / Math.max(0.05, Math.abs(a.scale)) + Math.abs(b.x - a.x) + Math.abs(b.y - a.y) + Math.abs(b.rotation - a.rotation) / 90)
+}
+
+interface Span { placed: Part; a: number; b: number }
 
 export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): RetentionReport {
   const fps = fpsOf(p.settings.fps)
@@ -54,10 +73,14 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
   const dt = T.step
   const n = Math.max(1, Math.ceil(seconds / dt - 1e-6))
   const ticks = (s: number) => Math.max(1, Math.round(s / dt))
-  const spans: Span[] = placed.map(c => {
+  const span = <C extends PlacedClip>(c: C) => {
     const a = Math.min(n - 1, Math.round(c.at / fps / dt))
     return { placed: c, a, b: Math.min(n, Math.max(a + 1, Math.round((c.at + c.clip.duration) / fps / dt))) }
-  })
+  }
+  // What is seen and heard is sampled clip by clip with compounds opened up; grades go to the clips on the timeline.
+  const spans: Span[] = flatten(p, placed).map(span)
+  const own: Span[][] = placed.map(() => [])
+  for (const s of spans) own[s.placed.owner].push(s)
 
   // ---------------------------------------------------------------- what is on screen and in the ears
 
@@ -71,11 +94,20 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
   let partial = false
 
   const analysisOf = (c: Clip) => (c.assetId ? analyses[c.assetId] : undefined)
-  const source = (c: Clip, at: number, k: number) => c.start / fps + Math.max(0, (k + 0.5) * dt - at / fps)
+  const frameIn = (c: Clip, at: number, k: number) => Math.max(0, Math.min(c.duration - 1, (k + 0.5) * dt * fps - at))
+  const source = (c: Clip, at: number, k: number) => c.retime
+    ? sourceFrame(c, frameIn(c, at, k)) / fps
+    : c.start / fps + Math.max(0, (k + 0.5) * dt - at / fps)
+  const held = (c: Clip, at: number, k: number) => {
+    if (!c.retime) return false
+    const t = c.start + frameIn(c, at, k)
+    return Math.abs(sourceTime(c.retime, t + 1) - sourceTime(c.retime, t)) < 1e-6
+  }
   const sample = (row: Float32Array, an: AssetAnalysis, s: number) =>
     row.length ? row[Math.min(row.length - 1, Math.floor(s * an.perSecond))] : NaN
 
-  function picture({ placed: { clip, at }, a, b }: Span, id: number) {
+  function picture({ placed: { clip, at, over }, a, b }: Span, id: number) {
+    const moving = clip.keys || over.some(o => o.clip.keys) ? [{ clip, at }, ...over] : undefined
     const asset = clip.assetId ? p.assets[clip.assetId] : undefined
     const an = analysisOf(clip)
     const shown = clip.enabled && clip.use !== 'audio' && clip.opacity > 0
@@ -88,18 +120,23 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
       if (clip.kind !== 'media') continue
       if (!an) { motion[k] = asset?.kind === 'image' ? 0 : NaN; bright[k] = NaN; continue }
       const s = source(clip, at, k)
-      motion[k] = asset?.kind === 'image' ? 0 : sample(an.motion, an, s)
+      motion[k] = asset?.kind === 'image' || held(clip, at, k) ? 0 : sample(an.motion, an, s)
       bright[k] = sample(an.brightness, an, asset?.kind === 'image' ? 0 : s)
+      // A zoom or pan made with keyframes is movement the viewer sees, on top of what is in the file.
+      if (moving) for (const m of moving) {
+        const f = frameIn(m.clip, m.at, k)
+        motion[k] += keyMotion(m.clip, Math.max(0, f - dt * fps), f)
+      }
     }
   }
 
   let host: StoryItem | undefined, hostShot = 0
-  spans.forEach((span, i) => {
-    if (span.placed.lane !== 0) return
-    const item = span.placed.clip as StoryItem
+  spans.forEach((s, i) => {
+    if (s.placed.lane !== 0) return
+    const item = s.placed.clip as StoryItem
     hostShot = host && continues(host, item) ? hostShot : i
     host = item
-    picture(span, hostShot)
+    picture(s, hostShot)
   })
   const above = spans.map((s, i) => ({ s, i })).filter(x => x.s.placed.lane > 0).sort((x, y) => x.s.placed.lane - y.s.placed.lane)
   for (const { s, i } of above) {
@@ -109,8 +146,9 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
     else if (c.kind === 'media') picture(s, i)
   }
 
-  for (const { placed: { clip, at }, a, b } of spans) {
+  for (const { placed: { clip, at, over }, a, b } of spans) {
     if (clip.kind !== 'media' || !clip.enabled) continue
+    const turned = clip.keys?.volumeDb || over.some(o => o.clip.keys?.volumeDb)
     const asset = clip.assetId ? p.assets[clip.assetId] : undefined
     if (!asset) continue
     const an = analysisOf(clip)
@@ -118,8 +156,16 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
     if (clip.use === 'video' || !asset.hasAudio) continue
     for (let k = a; k < b; k++) {
       if (!an) { deaf[k] = 1; continue }
+      if (held(clip, at, k)) continue
       const db = sample(an.loudness, an, source(clip, at, k))
-      if (db > -90) power[k] += 10 ** ((db + clip.volumeDb) / 10)
+      if (db <= -90) continue
+      let gain = clip.volumeDb
+      if (turned) {
+        gain = valueAt(clip, 'volumeDb', frameIn(clip, at, k))
+        // Compounds: their fixed volume is already in clip.volumeDb, only what their keyframes add is missing.
+        for (const o of over) gain += valueAt(o.clip, 'volumeDb', frameIn(o.clip, o.at, k)) - (o.clip.keys?.volumeDb ? 0 : o.clip.volumeDb)
+      }
+      power[k] += 10 ** ((db + gain) / 10)
     }
   }
 
@@ -251,8 +297,9 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
     let moving = 0
     for (let k = endStart; k < n; k++) if (lively[k] || dynamic[k]) moving++
     if (moving >= (n - endStart) / 2) { liveEnd = true; endTerm += T.liveEndScore }
-    const first = p.storyline[0], last = p.storyline[p.storyline.length - 1]
-    if (filmKind(p, seconds) !== 'long film' && p.storyline.length > 1 && first.kind === 'media' && last.kind === 'media' &&
+    const shots = spans.filter(s => s.placed.lane === 0)
+    const first = shots[0]?.placed.clip as StoryItem, last = shots[shots.length - 1]?.placed.clip as StoryItem
+    if (filmKind(p, seconds) !== 'long film' && shots.length > 1 && first.kind === 'media' && last.kind === 'media' &&
         first.assetId === last.assetId && !continues(last, first) && Math.abs(last.start - first.start) / fps <= T.loopSeconds) {
       loops = true
       endTerm += T.loopScore
@@ -287,17 +334,20 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
 
   // ---------------------------------------------------------------- clip by clip
 
-  const story = spans.filter(s => s.placed.lane === 0)
+  const outer = placed.map(span)
+  const story = outer.filter(s => s.placed.lane === 0)
   const firstId = story[0]?.placed.clip.id, lastId = story[story.length - 1]?.placed.clip.id
   const deadId = deadTerm ? story.find(s => deadAt < s.b && deadAt + deadLength > s.a &&
     Math.min(s.b, deadAt + deadLength) - Math.max(s.a, deadAt) >= Math.min(s.b - s.a, deadLength) / 2)?.placed.clip.id : undefined
 
   const stars: { grade: ClipGrade; level: number }[] = []
-  const clips: ClipGrade[] = spans.map(({ placed, a, b }) => {
-    const { clip, lane } = placed
+  const clips: ClipGrade[] = outer.map(({ placed: here, a, b }, i) => {
+    const { clip, lane } = here
     const bad: [number, string][] = [], good: string[] = []
-    const soundOnly = soundAlone(placed)
-    const measured = clip.kind !== 'media' || !!analysisOf(clip)
+    const parts = own[i]
+    const heard = parts.filter(s => s.placed.clip.kind !== 'gap')
+    const soundOnly = heard.length > 0 && heard.every(s => soundAlone(s.placed))
+    const measured = parts.every(s => s.placed.clip.kind !== 'media' || !!analysisOf(s.placed.clip))
     const wc = sumW[b] - sumW[a], sc = sumS[b] - sumS[a]
     let level = sc / wc
     // How the film's eval changes because of this clip: without it, for a storyline clip that is not most of the film.
@@ -361,7 +411,7 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
       }
       const len = b - a
       if (stale) bad.push([2 + (staleTicks / len) * 2, `Nothing new on screen for ${secs(stale * dt)} (no cut or new text) from ${clock(from * dt)}. Cut to something else or add words`])
-      else if (known && frozen * dt >= 2 && clip.kind === 'media') bad.push([1, `The picture stands still for ${secs(frozen * dt)}`])
+      else if (known && frozen * dt >= 2 && (clip.kind === 'media' || clip.kind === 'compound')) bad.push([1, `The picture stands still for ${secs(frozen * dt)}`])
       if (jump[a]) bad.push([2.5, `The sound jumps ${Math.abs(jump[a]).toFixed(0)} dB ${jump[a] > 0 ? 'louder' : 'quieter'} at this cut: bring the volumes closer`])
       if (ruled > len / 2) bad.push([1.5, `${T.sameLengthShots} or more shots in a row last the same time: it feels like a metronome`])
 

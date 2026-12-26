@@ -1,4 +1,4 @@
-.viewer { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+.viewer { container-type: inline-size; display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
 .viewer-stage { flex: 1; min-height: 0; position: relative; background: #000; }
 .viewer-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .viewer-titles { position: absolute; inset: 0; overflow: hidden; }
@@ -20,3 +20,4 @@
 .viewer-meter span { height: 4px; background: #111; border-radius: 1px; overflow: hidden; }
 .viewer-meter i { display: block; height: 100%; background: linear-gradient(90deg, #3fae5a 0 70%, #e0b83c 86%, #e0533c 96%); clip-path: inset(0 100% 0 0); }
 @media (max-width: 599px) { .viewer-bar { gap: 2px; padding: 4px; } .viewer-meter { width: 28px; } .viewer-bar .viewer-light { min-width: 0; padding: 4px; } .viewer-length { display: none; } }
+@container (max-width: 500px) { .viewer-bar { gap: 4px; } .viewer-meter { width: 28px; } .viewer-length { display: none; } }

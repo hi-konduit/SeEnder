@@ -11,6 +11,7 @@
  */
 import type { AssetAnalysis, RetentionReport } from '../core/contracts'
 import { placeAll, projectDuration } from '../core/ops'
+import { sourceFrame } from '../core/retime'
 import { fpsOf } from '../core/time'
 import type { Id, Project } from '../core/types'
 import { filmKind } from './grade'
@@ -47,18 +48,21 @@ function average(row: Float32Array | undefined, perSecond: number, from: number,
 }
 
 /** Everything that is sent: text about the film, no media. */
-export function describeFilm(p: Project, report: RetentionReport, analyses: Readonly<Record<Id, AssetAnalysis>>): string {
+export function describeFilm(p: Project, report: RetentionReport, analyses: Readonly<Record<Id, AssetAnalysis>>, numbered = false): string {
   const fps = fpsOf(p.settings.fps)
   const seconds = projectDuration(p) / fps
   const grades = new Map(report.clips.map(c => [c.clipId, c]))
   const placed = placeAll(p).sort((a, b) => a.at - b.at || a.lane - b.lane)
-  const lines = placed.slice(0, MAX_CLIPS).map(({ clip, at, lane }) => {
+  const lines = placed.slice(0, MAX_CLIPS).map(({ clip, at, lane }, i) => {
     const an = clip.assetId ? analyses[clip.assetId] : undefined
-    const from = clip.start / fps, to = from + clip.duration / fps
+    // The part of the file that really plays: speed and reverse move it.
+    const ends = [sourceFrame(clip, 0), sourceFrame(clip, clip.duration - 1)]
+    const from = Math.min(...ends) / fps, to = (Math.max(...ends) + 1) / fps
     const motion = an && average(an.motion, an.perSecond, from, to)
     const loudness = an && average(an.loudness, an.perSecond, from, to)
     const g = grades.get(clip.id)
     return [
+      numbered ? `clip ${i + 1}` : '',
       `${clock(at / fps)}-${clock((at + clip.duration) / fps)}`,
       lane === 0 ? 'main' : `layer ${lane}`,
       clip.kind,
@@ -91,12 +95,12 @@ function checkedBase(base: string): string {
 
 interface Call { url: string; headers: Record<string, string>; body: unknown; read(data: any): { text: string; problem?: string } }
 
-function call({ provider, model, key, base }: Request, film: string): Call {
+function call({ provider, model, key, base }: Request, film: string, instructions: string): Call {
   const root = checkedBase(base?.trim() || PROVIDERS[provider].base)
   if (provider === 'anthropic') return {
     url: `${root}/v1/messages`,
     headers: { authorization: `Bearer ${key}`, 'anthropic-version': '2026-10-21', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: { model, max_tokens: 16000, system: INSTRUCTIONS, messages: [{ role: 'user', content: film }] },
+    body: { model, max_tokens: 16000, system: instructions, messages: [{ role: 'user', content: film }] },
     read: d => ({
       text: (d.content ?? []).flatMap((b: any) => (b.type === 'text' ? [b.text] : [])).join('\n'),
       problem: d.stop_reason === 'refusal' ? 'The model declined to answer this.' : d.stop_reason === 'max_tokens' ? 'The answer was cut off at the length limit.' : undefined,
@@ -105,7 +109,7 @@ function call({ provider, model, key, base }: Request, film: string): Call {
   if (provider === 'openai') return {
     url: `${root}/chat/completions`,
     headers: { authorization: `Bearer ${key}` },
-    body: { model, messages: [{ role: 'system', content: INSTRUCTIONS }, { role: 'user', content: film }] },
+    body: { model, messages: [{ role: 'system', content: instructions }, { role: 'user', content: film }] },
     read: d => ({
       text: d.choices?.[0]?.message?.content ?? d.choices?.[0]?.message?.refusal ?? '',
       problem: d.choices?.[0]?.finish_reason === 'length' ? 'The answer was cut off at the length limit.'
@@ -115,7 +119,7 @@ function call({ provider, model, key, base }: Request, film: string): Call {
   return {
     url: `${root}/v1beta/interactions`,
     headers: { 'x-goog-api-key': key },
-    body: { model, system_instruction: INSTRUCTIONS, input: film, store: false },
+    body: { model, system_instruction: instructions, input: film, store: false },
     read: d => ({
       text: (d.steps ?? []).flatMap((s: any) => (s.type === 'model_output' ? s.content ?? [] : []))
         .flatMap((c: any) => (c.type === 'text' ? [c.text] : [])).join(''),
@@ -134,12 +138,12 @@ const STATUS: Record<number, string> = {
 }
 
 /** Send once, no retries (each send can cost money). Throws an Error whose message can be shown as it is. */
-export async function askCritique(request: Request, film: string, signal: AbortSignal): Promise<string> {
+export async function askCritique(request: Request, film: string, signal: AbortSignal, instructions = INSTRUCTIONS): Promise<string> {
   const model = request.model.trim(), key = request.key.trim()
   if (!model) throw new Error('Type a model name.')
   if (!key) throw new Error('Type your API key.')
   if (/[^\x21-\x7e]/.test(key)) throw new Error('The key has spaces or characters a key cannot have. Paste it again.')
-  const { url, headers, body, read } = call({ ...request, model, key }, film)
+  const { url, headers, body, read } = call({ ...request, model, key }, film, instructions)
   const name = PROVIDERS[request.provider].name
   let response: Response
   try {

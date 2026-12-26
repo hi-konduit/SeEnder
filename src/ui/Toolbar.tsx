@@ -3,6 +3,7 @@ import { statusText } from '../backup/logic'
 import { useBackup } from '../backup/state'
 import { Collab } from '../collab/Collab'
 import { useEditor } from '../core/store'
+import { EnderButton } from '../ender/EnderButton'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
 import { Icon } from './icons'
 import { useUi } from './uiState'
@@ -39,6 +40,7 @@ export function Toolbar() {
       </span>
       <div className="tb-group tb-right">
         <BackupButton />
+        <EnderButton />
         <button className="btn" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">
           <Icon name="import" /><span>Import XML</span>
         </button>

@@ -2,16 +2,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEditor } from '../core/store'
 import { askCritique, describeFilm, PROVIDERS, type Provider } from './critique'
+import { loadSaved as load, storeSaved as store, type Saved } from './keys'
 import { measured, useLive } from './live'
-
-const STORE = 'seender.critique'
-interface Saved { provider: Provider; base: string; models: Partial<Record<Provider, string>>; keys: Record<string, string> }
-
-function load(): Saved {
-  const empty: Saved = { provider: 'anthropic', base: PROVIDERS.openai.base, models: {}, keys: {} }
-  try { return { ...empty, ...JSON.parse(localStorage.getItem(STORE) ?? '{}') } } catch { return empty }
-}
-const store = (s: Saved) => { try { localStorage.setItem(STORE, JSON.stringify(s)) } catch { /* private window: keep it in memory */ } }
 
 // Survives closing the panel, so a paid answer is not lost.
 let lastAnswer = { project: '', text: '' }
