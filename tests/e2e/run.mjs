@@ -108,8 +108,18 @@ async function desktop() {
   s = await state(page)
   check('Q connects the sound below', s.clips[0].connected[0]?.lane < 0)
   await key('Shift+Z')
-  await page.waitForTimeout(2500)
-  check('timeline: filmstrip is drawn', await colours(page, '.tl-film canvas, canvas.tl-film') > 3)
+  // Every strip fills from end to end, with no holes left in it.
+  const strips = () => page.evaluate(() => [...document.querySelectorAll('canvas.tl-film')].map(c => {
+    const g = new OffscreenCanvas(c.width, 1).getContext('2d')
+    g.drawImage(c, 0, -(c.height >> 1))
+    const d = g.getImageData(0, 0, c.width, 1).data
+    let n = 0
+    for (let i = 3; i < d.length; i += 4) if (d[i]) n++
+    return Math.round(100 * n / c.width)
+  }))
+  let filled = await strips()
+  for (let i = 0; i < 40 && !filled.every(x => x >= 99); i++) { await page.waitForTimeout(500); filled = await strips() }
+  check('timeline: filmstrips are drawn', filled.length === videos.length && filled.every(x => x >= 99), `${filled.join(' ')} % full`)
   check('timeline: waveform is drawn', await colours(page, '.tl-wave canvas, canvas.tl-wave') > 1)
   await shot('01-assembled')
 
