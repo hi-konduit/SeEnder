@@ -18,7 +18,8 @@ export interface LiveState {
 
 const analyses: Record<Id, AssetAnalysis> = {}
 const asked = new Set<Id>()
-const failed = new Set<Id>()
+/** What could not be measured, as it was then: it is tried again when its file has arrived or was found again. */
+const failed = new Map<Id, Asset>()
 const listeners = new Set<() => void>()
 let state: LiveState | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -34,13 +35,14 @@ function usedAssets(): Asset[] {
 /** One file at a time, so measuring never fights playback for more than one decoder. */
 function measure(assets: Asset[]) {
   for (const asset of assets) {
+    if (failed.has(asset.id) && failed.get(asset.id) !== asset) { failed.delete(asset.id); asked.delete(asset.id) }
     if (asked.has(asset.id) || analyses[asset.id]) continue
     asked.add(asset.id)
     queue = queue.then(async () => {
       try {
         analyses[asset.id] = await analyzeAsset(asset)
       } catch (e) {
-        failed.add(asset.id)
+        failed.set(asset.id, asset)
         console.warn(`Could not measure ${asset.name}`, e)
       }
       later()

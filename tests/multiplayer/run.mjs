@@ -40,7 +40,7 @@ async function until(name, test, ms = 15_000) {
   const end = Date.now() + ms
   let last
   while (Date.now() < end) {
-    try { if ((last = await test())) return check(name, true) } catch (e) { last = e.message }
+    try { if ((last = await test()) === true || (last && typeof last !== 'string')) return check(name, true) } catch (e) { last = e.message }
     await sleep(100)
   }
   check(name, false, typeof last === 'string' ? last : '')
@@ -286,6 +286,19 @@ try {
   await until('A sees the third by name', () => a.page.getByRole('button', { name: 'Go to Cleo' }).isVisible())
   await sleep(400)
   await shoot('3-three', a, b, c)
+
+  // ---------------------------------------------------------------- Ender judges the same film the same for who joined
+  for (const p of [a, c]) await p.page.getByRole('button', { name: 'Ender, the assistant' }).click()
+  const score = p => p.page.getByTestId('ender-score').innerText()
+  await until('the files that arrived are measured, and the joiner sees the same score', async () =>
+    await c.page.getByText('could not be measured').count() === 0 && await c.page.getByText('Watching and listening').count() === 0 && await score(a) === await score(c) || `${await score(a)}, ${await score(c)}`, 60_000)
+  for (const p of [a, c]) await p.page.getByRole('button', { name: 'Close Ender' }).click()
+  await c.page.setViewportSize({ width: 390, height: 844 })
+  await sleep(300)
+  const edges = await c.page.locator('.toolbar button').evaluateAll(all => all.map(b => b.getBoundingClientRect()).filter(r => r.width && (r.right > 390.5 || r.left < 0)).length)
+  check('on a phone every toolbar button is on screen with three people', edges === 0, edges)
+  await shoot('5-phone', c)
+  await c.page.setViewportSize({ width: 1280, height: 800 })
 
   // ---------------------------------------------------------------- a video above 720p travels as its light copy
   const big = path.join(temp, 'big.mp4')

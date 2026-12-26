@@ -25,7 +25,8 @@ export function useEars(project: Project, measuring: number): { ears: Ears; wait
       ).finally(() => { if (alive) setRound(r => r + 1) })
     }
     return () => { alive = false }
-  }, [ids])
+    // The media too: a file that was missing may be here now.
+  }, [ids, project.assets])
 
   return useMemo(() => {
     const ears: Ears = {}

@@ -30,7 +30,10 @@
 }
 /* Phones: the toolbar takes two lines. Line two holds the name and the save state, which can then be read in full. */
 @media (max-width: 599px) {
-  .toolbar { flex-wrap: wrap; height: auto; row-gap: 4px; padding: 4px; }
+  .toolbar { flex-wrap: wrap; height: auto; row-gap: 4px; padding: 4px; position: relative; }
+  .tb-right { flex-wrap: wrap; justify-content: flex-end; }
+  /* Who is here sits at the end of the first line; the second is full of buttons. */
+  .co-people { position: absolute; top: 8px; right: 6px; max-width: calc(100% - 215px); overflow: hidden; }
   .project-name { order: 10; flex: 1 1 140px; min-width: 0; }
   .save-state { order: 11; flex: 0 1 auto; max-width: none; text-align: right; }
   .menu { position: fixed; top: auto; left: 8px; right: 8px; width: auto; }
