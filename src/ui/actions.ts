@@ -132,18 +132,23 @@ export async function openProject(id: Id): Promise<void> {
 
 /** Every project name in use. */
 async function takenNames(): Promise<string[]> {
-  return (await platform.listProjects().catch(() => [])).map(p => p.name)
+  const { id, name } = useEditor.getState().project
+  // The open one may have a new name that is not saved yet.
+  return [name, ...(await platform.listProjects().catch(() => [])).filter(p => p.id !== id).map(p => p.name)]
 }
 
 export async function newProject(name: string): Promise<void> {
+  // Asked for before saving: nothing may wait between the save and the switch, or an edit made meanwhile is lost.
+  const free = uniqueName(name, await takenNames())
   if (!(await flushSave())) return notify(`Not created: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim())
-  adoptProject(createProject(uniqueName(name, await takenNames())), false)
+  adoptProject(createProject(free), false)
 }
 
 /** Open a project made by something else (an imported file). The open one is saved first. */
 export async function openImported(p: Project): Promise<boolean> {
+  const name = uniqueName(p.name, await takenNames())
   if (!(await flushSave())) { notify(`Not opened: the open project is not saved. ${useUi.getState().saveError ?? ''}`.trim()); return false }
-  adoptProject({ ...p, name: uniqueName(p.name, await takenNames()) }, false)
+  adoptProject({ ...p, name }, false)
   return true
 }
 

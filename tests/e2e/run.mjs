@@ -547,7 +547,13 @@ async function library() {
   check('rename: typing in the toolbar renames', await page.evaluate(() => window.editor.getState().project.name) === 'Beach film')
   const openList = async () => { await page.getByRole('button', { name: 'Projects', exact: true }).click(); await page.locator('.menu').waitFor() }
   const rows = () => page.locator('.menu-name').allInnerTexts()
-  const fresh = async () => { await openList(); await page.getByRole('button', { name: 'New project', exact: true }).click(); await page.getByText('Saved', { exact: true }).waitFor() }
+  const fresh = async () => {
+    const before = await page.evaluate(() => window.editor.getState().project.id)
+    await openList(); await page.getByRole('button', { name: 'New project', exact: true }).click()
+    // "Saved" still belongs to the old project until the new one is open.
+    await page.waitForFunction(id => window.editor.getState().project.id !== id, before)
+    await page.getByText('Saved', { exact: true }).waitFor()
+  }
   await page.getByText('Saved', { exact: true }).waitFor()
   await fresh(); await fresh()
   await openList()
