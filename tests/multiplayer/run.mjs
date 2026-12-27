@@ -304,6 +304,8 @@ try {
   const big = path.join(temp, 'big.mp4')
   execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=2560x1440:rate=30:duration=3', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', big])
   await importFiles(a, [big])
+  // On the timeline at once: A measures the original, before there is a light copy.
+  await append(a, big)
   await until('a big video reaches B', async () => await tilePicture(b, big) > 3, 120_000)
   /** The size of the files this person has of it: the original, and the light copy. */
   const held = p => p.page.evaluate(async name => {
@@ -319,6 +321,17 @@ try {
   check('B has the light copy A made, and it is not kept as the original', atA.proxies > 0 && atB.proxies === atA.proxies && !atB.media, JSON.stringify({ atA, atB }))
   await append(b, big)
   await inStep('and B edits with it', [a, b, c])
+  /** What this person's grader knows about the big video. The light copy itself measures differently. */
+  const known = p => p.page.evaluate(async name => {
+    const { measured } = await import('/src/retention/live.ts')
+    const asset = Object.values(window.editor.getState().project.assets).find(a => a.name === name)
+    const m = measured()[asset.id]
+    return m ? JSON.stringify([[...m.loudness], [...m.motion], [...m.brightness]]) : ''
+  }, path.basename(big))
+  await until('B grades the big video by what A measured', async () => {
+    const [atA, atB] = [await known(a), await known(b)]
+    return atA !== '' && atA === atB || `A ${atA.slice(0, 80)}, B ${atB.slice(0, 80)}`
+  }, 30_000)
   await b.page.keyboard.press('End')
   await sleep(800)
   await shoot('4-light-copy', a, b)

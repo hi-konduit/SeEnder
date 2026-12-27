@@ -7,8 +7,11 @@ import type * as Y from 'yjs'
 import type { Asset, Id } from '../core/types'
 import { createFile } from '../media/opfs'
 import { ready, reopen, settled } from '../media/proxies'
+import { analyzeAsset } from '../media/measure'
 import { platform } from '../platform'
+import { provideAnalyses } from '../retention/live'
 import { sharedMedia } from './doc'
+import { readAnalyses, shareAnalysis, sharedAnalyses } from './measured'
 import { useCollab, type Invite, type Transfer } from './state'
 
 const MB = 1024 * 1024
@@ -80,6 +83,7 @@ async function keep(asset: Asset, data: Blob): Promise<string | undefined> {
 export function copies(host: CopyHost, problem: (text: string) => void) {
   const stop = new AbortController()
   const shared = sharedMedia(host.doc)
+  const analyses = sharedAnalyses(host.doc)
   /** Files known to be here, so they are not looked for again. */
   const here = new Set<Id>()
   const failed = new Map<Id, number>()
@@ -92,16 +96,24 @@ export function copies(host: CopyHost, problem: (text: string) => void) {
     return { transfers: state ? { ...others, [id]: state } : others }
   })
 
+  /** The others do not get this original, so they are told what was measured in it. Not waited for: it can take a while. */
+  function tellMeasured(asset: Asset) {
+    if (analyses.has(asset.id)) return
+    void analyzeAsset(asset).then(a => { if (!stop.signal.aborted) shareAnalysis(host.doc, a) }, () => {}) // they measure their copy
+  }
+
   async function one(asset: Asset) {
     const id = asset.id
     const there = shared.get(id)
     const original = here.has(id) && there ? null : await platform.open(asset).catch(() => null)
     if (original || here.has(id)) {
       here.add(id)
+      if (original && there && !host.light.includes(id) && ('tooBig' in there || there.light)) tellMeasured(asset)
       // Only who has the real file sends it on.
       if (there || host.light.includes(id) || !original) return mark(id, null)
       mark(id, 'sending')
       const copy = await copyFor(asset, original, stop.signal)
+      if (!copy || copy.light) tellMeasured(asset)
       if (!copy) { shared.set(id, { tooBig: true }); return mark(id, 'tooBig') }
       await upload(host.invite, id, copy.data, stop.signal)
       shared.set(id, { light: copy.light, size: copy.data.size })
@@ -149,8 +161,11 @@ export function copies(host: CopyHost, problem: (text: string) => void) {
 
   const changed = () => void run()
   shared.observe(changed)
+  const heard = (e: { keysChanged: Set<Id> }) => provideAnalyses(readAnalyses(host.doc, e.keysChanged))
+  analyses.observe(heard)
+  provideAnalyses(readAnalyses(host.doc))
   return {
     check: changed,
-    stop() { stop.abort(); clearTimeout(later); shared.unobserve(changed); useCollab.setState({ transfers: {} }) },
+    stop() { stop.abort(); clearTimeout(later); shared.unobserve(changed); analyses.unobserve(heard); useCollab.setState({ transfers: {} }) },
   }
 }

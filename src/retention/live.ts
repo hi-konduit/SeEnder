@@ -40,7 +40,10 @@ function measure(assets: Asset[]) {
     asked.add(asset.id)
     queue = queue.then(async () => {
       try {
-        analyses[asset.id] = await analyzeAsset(asset)
+        if (analyses[asset.id]) return
+        const got = await analyzeAsset(asset)
+        // Handed in while this was measured: that one counts.
+        analyses[asset.id] ??= got
       } catch (e) {
         failed.set(asset.id, asset)
         console.warn(`Could not measure ${asset.name}`, e)
@@ -92,7 +95,7 @@ const snapshot = () => (state ??= compute())
 export const useLive = (): LiveState => useSyncExternalStore(subscribe, snapshot)
 export const useRetention = (): RetentionReport => useLive().report
 
-/** For the browser checks in development: hand in measurements instead of decoding files. */
+/** Hand in measurements instead of decoding files: those of a room, and the browser checks in development. */
 export function provideAnalyses(list: AssetAnalysis[]) {
   for (const a of list) { analyses[a.assetId] = a; failed.delete(a.assetId) }
   later()
