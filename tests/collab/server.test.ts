@@ -117,7 +117,7 @@ describe('the relay', () => {
     b.close()
   })
 
-  it('sends at most 1500 KB/s out of the home while Angelo plays, all downloads together', async () => {
+  it('sends at most 1500 KB/s out of the home while someone plays, all downloads together', async () => {
     await server.stop()
     server = await startServer({ ...options(), public: true })
     const size = 2 * 1024 * 1024
@@ -138,7 +138,7 @@ describe('the relay', () => {
   }, 30_000)
 
   it('knows which addresses are at home', () => {
-    for (const a of ['127.0.0.1', '10.1.2.3', '192.168.12.130', '172.16.0.1', '172.31.255.1', '::1', 'fd12::1', '::ffff:192.168.0.2']) expect(isHome(a), a).toBe(true)
+    for (const a of ['127.0.0.1', '10.1.2.3', '192.168.1.20', '172.16.0.1', '172.31.255.1', '::1', 'fd12::1', '::ffff:192.168.0.2']) expect(isHome(a), a).toBe(true)
     for (const a of ['8.8.8.8', '172.32.0.1', '100.100.1.1', '2001:db8::1', '::ffff:1.2.3.4', 'nonsense']) expect(isHome(a), a).toBe(false)
   })
 

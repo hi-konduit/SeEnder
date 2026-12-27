@@ -37,7 +37,6 @@ pub const SLOW: &str = "1400k";
 /// The game is asked this often, so an upload slows within 5 seconds of a game starting.
 const ASK_EVERY: Duration = Duration::from_millis(4000);
 const KEPT_HISTORY: usize = 20;
-pub const GAME_URL: &str = "http://192.168.12.130:19199/mc";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
@@ -52,7 +51,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { enabled: false, confirmed: false, remote: "gdrive:SeEnder".into(), originals: false, game_url: GAME_URL.into() }
+        Settings { enabled: false, confirmed: false, remote: "gdrive:SeEnder".into(), originals: false, game_url: std::env::var("SEENDER_GAME_CHECK").unwrap_or_default() }
     }
 }
 

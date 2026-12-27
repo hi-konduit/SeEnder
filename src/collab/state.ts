@@ -46,8 +46,11 @@ export function saveWho(user: Who) {
   useCollab.setState({ me: user })
 }
 
-/** The page's own address, when a server delivered the page. The desktop app has none. */
-const pageAddress = () => (location.protocol.startsWith('http') && !('__TAURI_INTERNALS__' in window) ? location.origin : 'http://127.0.0.1:8787')
+/** The page's own address, when a server delivered the page. The desktop app has none, and GitHub Pages has no rooms: empty. */
+const pageAddress = () => {
+  if (!location.protocol.startsWith('http') || '__TAURI_INTERNALS__' in window) return 'http://127.0.0.1:8787'
+  return location.hostname.endsWith('.github.io') ? '' : location.origin
+}
 export const serverAddress = () => localStorage.getItem(SERVER) || pageAddress()
 export function saveServer(address: string) {
   const clean = address.trim().replace(/\/+$/, '')

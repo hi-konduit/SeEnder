@@ -1,6 +1,6 @@
 /**
- * Angelo's rule for the home connection: while he plays, media sent out of the home network stays at 1500 KB/s or less,
- * all of it together. The game check answers "0" when he is not playing; anything else, or nothing, means slow down.
+ * With a game check set: while someone at home plays, media sent out of the home network stays at 1500 KB/s or less,
+ * all of it together. The game check answers "0" when nobody is playing; anything else, or nothing, means slow down.
  */
 import net from 'node:net'
 

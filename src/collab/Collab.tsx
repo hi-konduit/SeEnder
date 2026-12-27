@@ -96,6 +96,7 @@ function ShareDialog({ joining }: { joining: string }) {
   }
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false))
   const share = () => run(async () => {
+    if (!server.trim()) throw new Error('Type the address of your SeEnder server first. The project page tells how to run one.')
     saveServer(server)
     await copy(await (await room()).share(serverAddress()))
   })
@@ -129,7 +130,7 @@ function ShareDialog({ joining }: { joining: string }) {
           {!joining && (
             <>
               <label className="co-field">Server address
-                <input className="field" value={server} spellCheck={false} onChange={e => setServer(e.target.value)} />
+                <input className="field" value={server} placeholder="https://your-server" spellCheck={false} onChange={e => setServer(e.target.value)} />
               </label>
               <div className="co-row"><button className="btn primary" disabled={busy} onClick={() => void share()}>Share this project</button></div>
               <hr className="co-rule" />

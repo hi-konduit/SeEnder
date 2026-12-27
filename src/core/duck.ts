@@ -7,7 +7,7 @@ import { speedParts } from './retime'
 import { fpsOf } from './time'
 import type { Clip, Id, Project, StoryItem } from './types'
 
-/** Angelo's rule: music sits 11 dB lower under a voice. */
+/** Music sits 11 dB lower under a voice. */
 export const DUCK_DB = -11
 
 /** Seconds: pauses shorter than this are part of the talking, and sounds shorter than that are not talking. */

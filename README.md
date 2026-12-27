@@ -1,25 +1,44 @@
+<img src="assets/icon.svg" alt="" width="72" height="72">
+
 # SeEnder
 
 A video editor with a magnetic timeline, in the style of Final Cut Pro. It runs in the browser with nothing to install, and as an app on Linux.
+
+**Open the editor: https://hi-konduit.github.io/SeEnder/**
+
+It works in Chromium and Chrome. Safari, Firefox and real Final Cut Pro have not been tested yet.
+
+## What it does
 
 - **Magnetic timeline.** Clips close up when you delete, trim or move one. Titles, sound and extra pictures hang on the clip they belong to and travel with it.
 - **Your files stay on your computer.** The browser version copies media into the browser's private storage. Nothing is uploaded unless you share a project or switch on backup.
 - **Final Cut Pro XML.** Opens and writes `.fcpxml` 1.11.
 - **A retention score.** A bar beside the viewer, like a chess engine's, estimates whether people keep watching, and marks clips `!!`, `!`, `?!` or `??`. It is a rule of thumb from pacing, motion, sound and text, not a measurement of real viewers. An optional AI critique uses your own key and is never called unless you press the button.
 - **Ender.** The assistant beside the viewer finds weak clips and dead air, tries real edits and offers the best one with a Fix button. It works offline. You can add your own AI model with your own key; it is only asked when you press the button.
-- **Work together.** Share a link and edit one project at the same time, with cursors and names. You run the small server yourself: see `server/`.
+- **Work together.** Share a link and edit one project at the same time, with cursors and names. You run the small server yourself: see [`server/`](server/README.md). The web address above is only the editor, so type your own server's address under **Share**.
 - **Light copies.** Videos above 720p get a small copy in the background, so 4K scrubs smoothly. Export uses the originals.
 - **Backup.** The Linux app can copy projects and light copies to Google Drive through `rclone`. It is off until you switch it on.
 - **Export.** MP4 or WebM in the browser. The Linux app uses FFmpeg.
 
-## Run it
+## Run it on your computer
+
+You need [Node.js](https://nodejs.org) 22.12 or newer.
 
 ```sh
+git clone https://github.com/hi-konduit/SeEnder.git
+cd SeEnder
 npm install
-npm run dev          # http://localhost:5199
-npm run build        # a static site in dist/
-npx tauri dev        # the Linux app; needs Rust, FFmpeg and webkit2gtk-4.1
+npm run dev          # the web editor at http://localhost:5199
+npm run build        # a static site in dist/, works under any path
 ```
+
+The Linux app also needs Rust, FFmpeg and webkit2gtk-4.1 (on Arch and CachyOS: `sudo pacman -S rust ffmpeg webkit2gtk-4.1`).
+
+```sh
+npx tauri dev
+```
+
+The live web editor is the `dist/` folder, published from the `gh-pages` branch.
 
 ## Keys
 
@@ -64,3 +83,7 @@ node tests/desktop/run.mjs  # the real Linux app, driven by WebKitWebDriver; see
 `SEENDER_ONLY=desktop,looks` runs only those parts of `tests/e2e/run.mjs`; the names are at the end of the file.
 
 Apple's FCPXML rules are Apple's to share, so they are not in this repository. Put `FCPXMLv1_11.dtd` in `tests/fixtures/` to have the tests check against them.
+
+## License
+
+[MIT](LICENSE)

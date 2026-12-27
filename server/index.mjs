@@ -33,7 +33,7 @@ export function settings(env = process.env) {
     port: Number(env.SEENDER_PORT ?? 8787),
     data: path.resolve(env.SEENDER_DATA || path.join(here, 'data')),
     dist: path.resolve(env.SEENDER_DIST || path.join(here, '..', 'dist')),
-    gameCheck: env.SEENDER_GAME_CHECK ?? 'http://192.168.12.130:19199/mc',
+    gameCheck: env.SEENDER_GAME_CHECK ?? '',
     public: env.SEENDER_PUBLIC === '1',
     cert: env.SEENDER_TLS_CERT, key: env.SEENDER_TLS_KEY,
     maxRooms: Number(env.SEENDER_MAX_ROOMS || 100),

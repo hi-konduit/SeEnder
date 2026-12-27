@@ -26,7 +26,7 @@ Then open SeEnder at that address, press **Share**, and send the link. The serve
 
 ## Upload limit
 
-While someone at home plays online, sending media out of the home network is held to 1500 KB/s. The server asks `SEENDER_GAME_CHECK` before and during each send; only the answer `0` lifts the limit, so no answer also limits. Set it to an empty value to switch this off. The desktop app does the same for its own uploads to a server outside the home network.
+Optional, for a home connection shared with online games. With `SEENDER_GAME_CHECK` set, sending media out of the home network while someone plays is held to 1500 KB/s. The server asks that address before and during each send; only the answer `0` lifts the limit, so no answer also limits. Without the setting there is no limit. The desktop app does the same for its own uploads to a server outside the home network.
 
 ## Settings
 
@@ -37,7 +37,7 @@ While someone at home plays online, sending media out of the home network is hel
 | `SEENDER_DATA` | `server/data` | where rooms and media are kept |
 | `SEENDER_DIST` | `../dist` | the built web app |
 | `SEENDER_PUBLIC` | off | `1`: treat every connection as outside the home |
-| `SEENDER_GAME_CHECK` | `http://192.168.12.130:19199/mc` | the game check, empty for none |
+| `SEENDER_GAME_CHECK` | none | address that answers `1` while a game runs and `0` when not |
 | `SEENDER_TLS_CERT`, `SEENDER_TLS_KEY` | none | serve https directly |
 | `SEENDER_MAX_ROOMS` | `100` | |
 | `SEENDER_MAX_FILE_MB` | `2048` | largest media file |

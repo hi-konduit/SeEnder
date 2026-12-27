@@ -1,11 +1,10 @@
-//! Angelo's rule for the home connection: while he plays, this app sends at most 1500 KB/s to a server outside the home
-//! network. The page cannot ask the game check itself (it sends no CORS header), so it is asked from here.
+//! With SEENDER_GAME_CHECK set, this app sends at most 1500 KB/s to a server outside the home network while a game runs.
+//! The page cannot ask the game check itself (it may send no CORS header), so it is asked from here.
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 const SLOW: u64 = 1500 * 1000;
-const CHECK: &str = "http://192.168.12.130:19199/mc";
 
 fn home(ip: IpAddr) -> bool {
     match ip.to_canonical() {
@@ -57,10 +56,10 @@ fn limit(server: &str, check: &str) -> u64 {
     if inside || free(check) { 0 } else { SLOW }
 }
 
-/// Bytes a second this app may send to that server; 0 is no limit. SEENDER_GAME_CHECK empty turns it off.
+/// Bytes a second this app may send to that server; 0 is no limit. Without SEENDER_GAME_CHECK there is no check and no limit.
 #[tauri::command]
 pub async fn upload_limit(server: String) -> u64 {
-    let check = std::env::var("SEENDER_GAME_CHECK").unwrap_or_else(|_| CHECK.into());
+    let check = std::env::var("SEENDER_GAME_CHECK").unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || limit(&server, &check)).await.unwrap_or(SLOW)
 }
 
@@ -95,7 +94,7 @@ mod tests {
 
     #[test]
     fn addresses() {
-        assert_eq!(parts("http://192.168.12.130:19199/mc"), Some(("192.168.12.130", 19199, "/mc")));
+        assert_eq!(parts("http://192.168.1.20:19199/mc"), Some(("192.168.1.20", 19199, "/mc")));
         assert_eq!(parts("https://example.org"), Some(("example.org", 443, "/")));
         assert_eq!(parts("http://[::1]:8787"), Some(("::1", 8787, "/")));
         assert_eq!(parts("http://[fd00::2]"), Some(("fd00::2", 80, "/")));

@@ -1,6 +1,6 @@
 /**
  * The viewer's mix and FFmpeg's of one timeline, loudness every 0.1 s. It builds the Rust tests, so it only runs when asked:
- *   SEENDER_CARGO="/home/angelo/.cache/seender-build/run.sh cargo" npx vitest run tests/sound-paths.test.ts
+ *   SEENDER_CARGO=cargo npx vitest run tests/sound-paths.test.ts
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
