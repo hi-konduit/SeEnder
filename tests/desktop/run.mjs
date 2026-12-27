@@ -115,7 +115,8 @@ try {
         n[to]++; for (let c = 0; c < 3; c++) sum[to * 3 + c] += d[at + c]
       }
       return [...sum].map((v, i) => Math.round(v / n[Math.floor(i / 3)]))`, frame, W, H)
-    const made = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${frame}),scale=${W}:${H}:flags=area`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+    // To RGB at full size first, as the viewer does. In one step FFmpeg takes a rough short cut, off by 6 in blue on busy footage.
+    const made = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${frame}),scale=flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp,format=gbrp,scale=${W}:${H}:flags=area`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
     const off = seen.reduce((n, x, i) => n + Math.abs(x - made[i]), 0) / seen.length
     const light = seen.reduce((n, x) => n + x, 0) / seen.length
     check(`viewer and movie agree: ${name}`, seen.length === made.length && off < 4, `off by ${off.toFixed(1)} of 255, brightness ${light.toFixed(0)}`)
