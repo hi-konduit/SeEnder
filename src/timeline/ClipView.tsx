@@ -178,11 +178,11 @@ const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, 
       // No data yet: the clip stays plain.
       if (!data) return
       const { width, height } = wave.current
-      g.fillStyle = 'rgba(0, 0, 0, 0.18)'
+      g.fillStyle = 'rgba(0, 0, 0, 0.2)'
       g.fillRect(0, 0, width, height)
       const gain = 10 ** (volumeDb / 20)
       const bucketsAt = (x: number) => (sourceTime(retime, start + (from + x / dpr) / ppf) / rate) * data.perSecond
-      g.fillStyle = 'rgba(222, 240, 255, 0.78)'
+      g.fillStyle = asset.kind === 'audio' ? 'rgba(141, 224, 180, 0.85)' : 'rgba(168, 199, 250, 0.8)'
       for (let x = 0; x < width; x++) {
         const here = bucketsAt(x), there = bucketsAt(x + 1)
         // A held frame has no sound to draw.

@@ -146,6 +146,8 @@ export function Timeline() {
 
   useEffect(() => {
     const observer = new ResizeObserver(sync)
+    // The ruler is a drawing: it needs a new one when its letters have arrived.
+    void document.fonts?.load("11px 'Google Sans Flex'").then(sync, () => {})
     observer.observe(scroller.current!)
     return () => observer.disconnect()
   }, [sync])

@@ -12,7 +12,7 @@ import { ProjectSettings } from './inspector/ProjectSettings'
 import type { SetClip } from './inspector/shared'
 import { TextPane } from './inspector/TextPane'
 import { VideoPane } from './inspector/VideoPane'
-import { useUi } from './uiState'
+import { hideInspector, isNarrow, useUi } from './uiState'
 import './Inspector.css'
 
 type Tab = 'video' | 'color' | 'audio' | 'text' | 'info'
@@ -22,14 +22,15 @@ export function Inspector() {
   const project = useEditor(s => s.project)
   const selection = useEditor(s => s.selection)
   const drawer = useUi(s => s.drawer)
+  const hidden = useUi(s => s.inspectorHidden)
   const all = placeAll(project)
   const clips = selection.map(id => all.find(c => c.clip.id === id)).filter((c): c is PlacedClip => !!c)
   return (
-    <section className={`inspector ${drawer === 'inspector' ? 'drawer-open' : ''}`} aria-label="Inspector">
+    <section className={`inspector ${drawer === 'inspector' ? 'drawer-open' : ''} ${hidden ? 'closed' : ''}`} aria-label="Inspector">
       <div className="panel-head">
         <span>{clips.length ? (clips.length === 1 ? clips[0].clip.name : `${clips.length} clips`) : 'Project'}</span>
-        <button className="icon-btn drawer-close" aria-label="Close inspector" title="Close" onClick={() => useUi.setState({ drawer: null })}>
-          <Icon name="close" label="Close inspector" />
+        <button className="icon-btn drawer-close" aria-label="Hide inspector" title="Hide this panel. The toolbar brings it back." onClick={() => (isNarrow() ? useUi.setState({ drawer: null }) : hideInspector(true))}>
+          <Icon name="hide-panel" label="Hide inspector" />
         </button>
       </div>
       {clips.length ? <ClipInspector clips={clips} project={project} /> : <ProjectSettings project={project} />}
@@ -55,7 +56,7 @@ function ClipInspector({ clips, project }: { clips: PlacedClip[]; project: Proje
       <div className="seg tabs" aria-label="Inspector tabs">
         {tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => setPicked(id)}>{label}</button>)}
       </div>
-      <div className="pane" key={first.id}>
+      <div className="pane" key={`${first.id} ${tab}`}>
         {tab === 'video' && <VideoPane placed={placed} project={project} set={set} />}
         {tab === 'color' && canGrade(project, first) && <ColorPane clip={first} project={project} />}
         {tab === 'audio' && <AudioPane placed={placed} project={project} sound={sound} set={set} />}

@@ -4,6 +4,7 @@ import { useEditor } from '../core/store'
 import { everyClip } from '../core/craft'
 import { notify } from '../ui/actions'
 import { messageOf } from '../ui/autosave'
+import { Icon } from '../ui/icons'
 import { Modal } from '../ui/Modal'
 import { knownName, memberships, parseLink, saveServer, saveWho, serverAddress, useCollab, type Membership, type Transfer } from './state'
 import './collab.css'
@@ -58,20 +59,13 @@ export function Collab() {
           ))}
         </div>
       )}
-      <button className="btn" aria-label="Share: work together" title="Work on this project together" onClick={() => useCollab.setState({ dialog: { link: '' } })}>
-        <People /><span className="lbl">Share</span>
+      <button className="btn tool" aria-label="Share: work together" title="Work on this project together" onClick={() => useCollab.setState({ dialog: { link: '' } })}>
+        <Icon name="people" /><span className="lbl">Share</span><span className="short">Share</span>
       </button>
       {dialog && <ShareDialog joining={dialog.link} />}
     </>
   )
 }
-
-/** Two heads: on narrow screens the label is hidden, so it must not look like Export. */
-const People = () => (
-  <svg viewBox="0 0 16 16" width={16} height={16} fill="none" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round" aria-hidden>
-    <circle cx="6" cy="5" r="2.3" /><path d="M2 13c0-2.4 1.8-4 4-4s4 1.6 4 4" /><path d="M10.5 3.2a2.2 2.2 0 0 1 0 4M11.8 9.4c1.4.5 2.2 1.8 2.2 3.6" />
-  </svg>
-)
 
 function ShareDialog({ joining }: { joining: string }) {
   const { status, link, peers, me } = useCollab()

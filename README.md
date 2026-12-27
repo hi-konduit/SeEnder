@@ -87,3 +87,5 @@ Apple's FCPXML rules are Apple's to share, so they are not in this repository. P
 ## License
 
 [MIT](LICENSE)
+
+The interface font is Google Sans Flex, under the [SIL Open Font License](src/ui/fonts/OFL.txt). The icons in `src/ui/icons.tsx` are from Material Symbols, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); the magnet is our own.

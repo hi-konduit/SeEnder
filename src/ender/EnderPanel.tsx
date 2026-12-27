@@ -5,6 +5,7 @@ import { timecode, toFrames } from '../core/time'
 import type { Id, Project } from '../core/types'
 import { signed } from '../retention/EvalBar'
 import { measured, useLive } from '../retention/live'
+import { Icon } from '../ui/icons'
 import { AskBox } from './AskBox'
 import { cutSpans, DEAD_AIR, findDeadAir, type DeadAirSettings, type Span } from './deadair'
 import { roleOf, type Choices } from './ears'
@@ -98,7 +99,7 @@ export default function EnderPanel({ onClose }: { onClose: () => void }) {
       // Typing here must not play, cut or delete on the timeline. Undo and save still work.
       onKeyDown={e => { if (e.key === 'Escape') onClose(); else if (!e.ctrlKey && !e.metaKey) e.stopPropagation() }}>
       <header>
-        <strong>Ender</strong>
+        <Icon name="ender" /><strong>Ender</strong>
         <span className="ender-score" data-testid="ender-score">{project.storyline.length ? `Score ${signed(report.eval)}` : ''}</span>
         <button type="button" className="ender-close" aria-label="Close Ender" onClick={onClose}>×</button>
       </header>

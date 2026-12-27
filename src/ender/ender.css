@@ -1,46 +1,57 @@
-.ender-panel { position: fixed; top: 41px; right: 0; bottom: 0; width: 360px; z-index: 40; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--edge); color: var(--text); outline: none; }
-.ender-panel > header { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
-.ender-score { margin-left: auto; font-variant-numeric: tabular-nums; }
-.ender-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 16px; }
-.ender-panel h3 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); }
-.ender-panel p { margin: 4px 0; overflow-wrap: anywhere; }
-.ender-panel button { min-height: 26px; padding: 0 9px; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 4px; color: var(--text); cursor: default; }
+.ender-panel { position: fixed; top: var(--bar); right: 8px; bottom: 8px; width: 352px; z-index: 40; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border-radius: var(--card); color: var(--text); outline: none; box-shadow: var(--shadow); }
+.ender-panel > header { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 8px 8px 16px; font-size: 16px; }
+.ender-panel > header svg { color: var(--accent); }
+.ender-panel > header strong { font-weight: 500; }
+.ender-score { margin-left: auto; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ender-score:not(:empty) { padding: 0 12px; line-height: 28px; border-radius: 14px; background: var(--chosen); color: var(--on-chosen); }
+.ender-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 12px 16px; }
+.ender-panel h3 { margin: 20px 4px 8px; font-size: 14px; font-weight: 500; }
+.ender-panel p { margin: 6px 4px; overflow-wrap: anywhere; }
+.ender-panel button { min-height: 32px; padding: 0 14px; background: var(--panel-2); border: 0; border-radius: 16px; color: var(--text); font-weight: 500; cursor: default; transition: background 0.12s; }
 .ender-panel button:hover:not(:disabled) { background: var(--hover); }
-.ender-panel button:disabled { opacity: 0.45; }
-.ender-panel button.ender-primary { background: var(--accent); border-color: transparent; color: #fff; }
-.ender-panel .ender-close { min-width: 26px; padding: 0; }
-.ender-panel input:not([type='checkbox']), .ender-panel select { min-height: 26px; min-width: 0; padding: 0 6px; background: var(--field); border: 1px solid var(--edge); border-radius: 3px; color: var(--text); }
-.ender-panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
-.ender-panel label input[type='number'] { width: 70px; }
+.ender-panel button:disabled { opacity: 0.38; }
+.ender-panel button.ender-primary { background: var(--accent); color: var(--on-accent); }
+.ender-panel button.ender-primary:hover:not(:disabled) { background: #bcd4fb; }
+.ender-panel .ender-close { width: 36px; min-height: 36px; padding: 0; border-radius: 50%; background: none; color: var(--dim); font-size: 22px; line-height: 1; }
+.ender-panel input:not([type='checkbox']), .ender-panel select { min-height: 32px; min-width: 0; padding: 0 10px; background: var(--field); border: 1px solid transparent; border-radius: 8px; color: var(--text); outline: none; }
+.ender-panel input:not([type='checkbox']):focus, .ender-panel select:focus { border-color: var(--accent); }
+.ender-panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 4px; }
+.ender-panel label input[type='number'] { width: 72px; }
 .ender-panel details label > :last-child { width: 180px; }
 .ender-panel label.ender-check { justify-content: flex-start; overflow-wrap: anywhere; }
-.ender-panel label.ender-check input { width: auto; }
-.ender-panel summary { margin: 6px 0; color: var(--dim); }
-.ender-panel form { display: flex; gap: 6px; }
-.ender-panel form input { flex: 1; }
-.ender-note { color: var(--dim); font-size: 11px; }
-.ender-said { white-space: pre-wrap; }
+.ender-panel label.ender-check input { width: 16px; }
+.ender-panel summary { margin: 10px 4px; color: var(--dim); }
+.ender-panel summary:hover { color: var(--text); }
+.ender-panel ul { margin: 4px 0; padding-left: 22px; }
+.ender-panel form { display: flex; gap: 8px; }
+.ender-panel form input:not([type='checkbox']) { flex: 1; min-height: 40px; padding: 0 16px; border-radius: 20px; }
+.ender-panel form button { min-height: 40px; border-radius: 20px; background: var(--accent); color: var(--on-accent); }
+.ender-panel form button:hover:not(:disabled) { background: #bcd4fb; }
+.ender-note { color: var(--dim); font-size: 12px; }
+.ender-said { white-space: pre-wrap; padding: 10px 14px; border-radius: 14px; background: var(--panel-2); user-select: text; }
 .ender-warning { color: var(--blunder); }
-.ender-cards, .ender-spans { list-style: none; margin: 6px 0; padding: 0; }
-.ender-cards li { padding: 7px 8px; margin-bottom: 6px; background: var(--panel-2); border: 1px solid var(--edge); border-left: 3px solid var(--slow); border-radius: 4px; }
-.ender-cards li.blunder { border-left-color: var(--blunder); }
-.ender-numbers { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ender-wrong { font-weight: 600; }
-.ender-row { display: flex; gap: 6px; margin-top: 6px; }
-.ender-spans li { display: flex; gap: 6px; margin-bottom: 4px; }
-.ender-spans .ender-time { flex: 1; text-align: left; font-variant-numeric: tabular-nums; }
-.ender-done { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 4px; }
+.ender-cards, .ender-spans { list-style: none; margin: 8px 0; padding: 0; }
+.ender-cards li { padding: 10px 10px 12px; margin-bottom: 8px; background: var(--panel-2); border-radius: 14px; }
+.ender-cards li button:not(.ender-primary) { background: var(--hover); }
+.ender-cards li button:not(.ender-primary):hover:not(:disabled) { background: var(--edge); }
+/* The colour of the grade is a dot, as on the timeline's clips. */
+.ender-wrong { font-weight: 500; }
+.ender-cards .ender-wrong::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--slow); }
+.ender-cards li.blunder .ender-wrong::before { background: var(--blunder); }
+.ender-numbers { white-space: nowrap; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ender-row { display: flex; gap: 8px; margin: 10px 4px 0; }
+.ender-spans li { display: flex; gap: 6px; margin-bottom: 6px; }
+.ender-spans .ender-time { flex: 1; text-align: left; font-variant-numeric: tabular-nums; font-weight: 400; }
+.ender-done { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--chosen); color: var(--on-chosen); }
+.ender-done button { background: rgb(255 255 255 / 0.12); color: inherit; }
 
-/* Wide windows: the editor makes room, so nothing hides under the panel. */
+/* Wide windows: the editor makes room under the toolbar, so nothing hides under the panel. */
 @media (min-width: 1200px) {
-  body:has(.ender-panel) .app { margin-right: 360px; }
-  .ender-panel { top: 0; }
-}
-@media (max-width: 999px), (pointer: coarse) {
-  .ender-panel button, .ender-panel input:not([type='checkbox']), .ender-panel select { min-height: 32px; }
-  .ender-panel .ender-close { min-width: 32px; }
+  body:has(.ender-panel) .app > .top, body:has(.ender-panel) .app > .timeline { margin-right: 360px; }
+  .ender-panel { box-shadow: none; }
 }
 /* Phones: a sheet from the bottom, with the viewer still in sight above it. */
 @media (max-width: 599px) {
-  .ender-panel { top: auto; left: 0; width: auto; height: 68vh; border-left: 0; border-top: 1px solid var(--edge); border-radius: 10px 10px 0 0; box-shadow: 0 -8px 24px rgb(0 0 0 / 0.4); }
+  .ender-panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 68vh; border-radius: 28px 28px 0 0; box-shadow: 0 -8px 24px rgb(0 0 0 / 0.5); }
+  .ender-panel > header { padding-left: 20px; }
 }

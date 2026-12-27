@@ -1,22 +1,25 @@
 .co-offline { color: var(--slow); white-space: nowrap; }
 .co-note { color: var(--dim); white-space: nowrap; }
-.co-people { display: flex; gap: 3px; }
-.co-avatar { width: 24px; height: 24px; display: inline-grid; place-items: center; border: 0; border-radius: 50%; padding: 0; font-size: 10px; font-weight: 700; color: #111; }
+.co-people { display: flex; margin: 0 4px; }
+.co-avatar { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 50%; padding: 0; font-size: 11px; font-weight: 700; color: #111; box-shadow: 0 0 0 2px var(--bg); }
+.co-avatar + .co-avatar { margin-left: -4px; }
 button.co-avatar { cursor: pointer; }
-.co-field { display: grid; gap: 4px; margin: 0 0 12px; }
-.co-row { display: flex; gap: 6px; min-width: 0; }
+button.co-avatar:hover { z-index: 1; box-shadow: 0 0 0 2px var(--text); }
+.co-field { display: grid; gap: 6px; margin: 0; color: var(--dim); }
+.co-field .field { height: 40px; color: var(--text); }
+.co-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .co-row .grow { flex: 1; min-width: 0; }
 .co-warn { color: var(--slow); }
 
 .co-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; }
 .co-clips { position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden; }
-.co-outline { position: absolute; left: 0; top: 0; border: 2px solid; border-radius: 5px; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5); }
-.co-waiting { position: absolute; left: 0; top: 0; display: flex; align-items: flex-end; overflow: hidden; border-radius: 5px; background: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.45) 0 8px, rgb(0 0 0 / 0.2) 8px 16px); }
-.co-waiting span { padding: 1px 6px; font-size: 10px; white-space: nowrap; color: #fff; }
+.co-outline { position: absolute; left: 0; top: 0; border: 2px solid; border-radius: 8px; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5); }
+.co-waiting { position: absolute; left: 0; top: 0; display: flex; align-items: flex-end; overflow: hidden; border-radius: 8px; background: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.45) 0 8px, rgb(0 0 0 / 0.2) 8px 16px); }
+.co-waiting span { padding: 2px 8px; font-size: 10px; white-space: nowrap; color: #fff; }
 .co-playhead { position: absolute; left: 0; top: 0; bottom: 0; width: 1px; transition: transform 0.09s linear; }
-.co-playhead .co-tag { position: absolute; top: 0; left: 0; border-radius: 0 3px 3px 0; }
+.co-playhead .co-tag { position: absolute; top: 0; left: 0; border-radius: 0 7px 7px 0; }
 .co-cursor { position: absolute; left: 0; top: 0; transition: transform 0.09s linear; }
 .co-cursor svg { display: block; }
-.co-cursor .co-tag { position: absolute; left: 10px; top: 13px; border-radius: 3px; }
-.co-tag { display: block; padding: 0 5px; font-size: 10px; font-weight: 600; line-height: 14px; white-space: nowrap; color: #111; }
-.co-rule { width: 100%; margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
+.co-cursor .co-tag { position: absolute; left: 10px; top: 13px; border-radius: 7px; }
+.co-tag { display: block; padding: 0 6px; font-size: 10px; font-weight: 600; line-height: 14px; white-space: nowrap; color: #111; }
+.co-rule { width: 100%; margin: 6px 0; border: 0; border-top: 1px solid var(--edge); }

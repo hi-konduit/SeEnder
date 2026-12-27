@@ -9,22 +9,14 @@ import { titleBox } from './compositor'
 import { layersAt } from './layers'
 import { Player } from './player'
 import { setLight, startProxies, useProxies } from './proxies'
+import { Icon } from '../ui/icons'
 import './viewer.css'
 
-const ICONS = {
-  start: 'M5 5h2v14H5zM19 5v14L8 12z',
-  back: 'M13 6v12L4 12zM15 6h3v12h-3z',
-  play: 'M7 4v16l13-8z',
-  pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
-  forward: 'M11 6v12l9-6zM6 6h3v12H6z',
-  full: 'M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z',
-}
-
-function Button({ icon, label, onClick }: { icon: keyof typeof ICONS; label: string; onClick: () => void }) {
+function Button({ icon, label, onClick }: { icon: 'start' | 'back' | 'play' | 'pause' | 'forward' | 'full'; label: string; onClick: () => void }) {
   // Keep keyboard focus where it was, so that space stays "play" and does not press the button again.
   return (
-    <button type="button" title={label} aria-label={label} onMouseDown={e => e.preventDefault()} onClick={onClick}>
-      <svg viewBox="0 0 24 24" width="16" height="16"><path d={ICONS[icon]} fill="currentColor" /></svg>
+    <button type="button" className={icon === 'play' || icon === 'pause' ? 'play' : undefined} title={label} aria-label={label} onMouseDown={e => e.preventDefault()} onClick={onClick}>
+      <Icon name={icon} width={24} height={24} />
     </button>
   )
 }
@@ -191,13 +183,15 @@ export function Viewer() {
           <Button icon="forward" label="Forward one frame" onClick={() => step(1)} />
           <output className="viewer-timecode" data-testid="timecode">{timecode(playhead, fps)}</output>
         </div>
-        <Meter player={player} />
-        <button type="button" className="viewer-light" aria-pressed={light} aria-label="Light copies" onMouseDown={e => e.preventDefault()}
-          title={light ? 'Showing light copies. Click for original quality.' : 'Showing original quality. Click for light copies.'}
-          onClick={() => setLight(!light)}>
-          {light ? 'Light' : 'Original'}
-        </button>
-        <Button icon="full" label="Full screen" onClick={fullScreen} />
+        <div className="viewer-end">
+          <Meter player={player} />
+          <button type="button" className="viewer-light" aria-pressed={light} aria-label="Light copies" onMouseDown={e => e.preventDefault()}
+            title={light ? 'Showing light copies. Click for original quality.' : 'Showing original quality. Click for light copies.'}
+            onClick={() => setLight(!light)}>
+            {light ? 'Light' : 'Original'}
+          </button>
+          <Button icon="full" label="Full screen" onClick={fullScreen} />
+        </div>
       </div>
     </div>
   )

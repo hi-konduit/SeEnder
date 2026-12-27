@@ -1,4 +1,5 @@
 /** Screen state that is not part of the project: saving, dialogs, browser filters and marks. */
+import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import type { Id, Project } from '../core/types'
 import type { KindFilter, Marks } from './logic'
@@ -29,9 +30,28 @@ interface UiState {
   marks: Record<Id, Marks>
   /** Narrow screens only: which panel is open over the window. */
   drawer: 'browser' | 'inspector' | null
+  /** Wide screens only: the inspector is put away. Remembered on this computer. */
+  inspectorHidden: boolean
 }
+
+const HIDDEN_KEY = 'seender.inspectorHidden'
+/** Storage can be switched off in a browser; the panel then opens again next time. */
+const wasHidden = () => { try { return localStorage.getItem(HIDDEN_KEY) === '1' } catch { return false } }
 
 export const useUi = create<UiState>(() => ({
   saved: null, saveError: null, notice: null, projects: [], dialog: null, dropping: false,
-  browserTab: 'media', query: '', kind: 'all', selectedAsset: null, browserFocus: false, preview: null, skim: null, marks: {}, drawer: null,
+  browserTab: 'media', query: '', kind: 'all', selectedAsset: null, browserFocus: false, preview: null, skim: null, marks: {}, drawer: null, inspectorHidden: wasHidden(),
 }))
+
+export function hideInspector(inspectorHidden: boolean) {
+  useUi.setState({ inspectorHidden })
+  try { localStorage.setItem(HIDDEN_KEY, inspectorHidden ? '1' : '0') } catch { /* Only this visit, then. */ }
+}
+
+const narrow = matchMedia('(max-width: 999px)')
+/** Whether the side panels are drawers over the window. The same width as in the css. */
+export const isNarrow = () => narrow.matches
+export const useNarrow = () => useSyncExternalStore(on => {
+  narrow.addEventListener('change', on)
+  return () => narrow.removeEventListener('change', on)
+}, isNarrow)

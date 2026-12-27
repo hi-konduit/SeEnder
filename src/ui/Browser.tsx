@@ -112,7 +112,7 @@ function MediaPane() {
   return (
     <>
       <div className="browser-tools">
-        <input className="field grow" type="search" placeholder="Search" aria-label="Filter by name" value={query}
+        <input className="field grow" type="search" placeholder="Search clips" aria-label="Filter by name" value={query}
           onChange={e => useUi.setState({ query: e.target.value })} />
         <select className="field" aria-label="Kind" value={kind} onChange={e => useUi.setState({ kind: e.target.value as KindFilter })}>
           <option value="all">All</option>
@@ -124,8 +124,9 @@ function MediaPane() {
 
       {all.length === 0 ? (
         <div className="media-empty">
+          <Icon name="library" />
           <p>No media yet. Drop video, sound or pictures anywhere in this window, or</p>
-          <button className="btn" onClick={() => void importFiles()}><Icon name="import" />Import media</button>
+          <button className="btn primary" onClick={() => void importFiles()}><Icon name="import" />Import media</button>
         </div>
       ) : shown.length === 0 ? (
         <div className="media-empty dim">No media matches “{query}”.</div>
@@ -147,7 +148,7 @@ function MediaPane() {
         <button className="btn" disabled={!sel} title="Connect at the playhead (Q)" onClick={() => placeAsset('connect', sel)}>
           Connect<kbd>Q</kbd>
         </button>
-        <button className="btn" disabled={!all.length} title="Take media no clip uses out of the project" onClick={() => useUi.setState({ dialog: 'unused' })}>
+        <button className="btn wide" disabled={!all.length} title="Take media no clip uses out of the project" onClick={() => useUi.setState({ dialog: 'unused' })}>
           Remove unused media
         </button>
       </div>
@@ -195,7 +196,7 @@ function Waveform({ asset }: { asset: Asset }) {
     if (!g || !peaks) return
     const { width, height } = g.canvas
     g.clearRect(0, 0, width, height)
-    g.fillStyle = '#6fd19c'
+    g.fillStyle = '#6dd58c'
     const per = peaks.data.length / width
     for (let x = 0; x < width; x++) {
       let v = 0
@@ -240,7 +241,7 @@ function MediaTile({ asset, fps, selected, onMenu }: { asset: Asset; fps: Ration
     const c = canvas.current
     const ctx = c?.getContext('2d')
     if (!c || !ctx || !bitmap) return
-    ctx.fillStyle = '#000'
+    ctx.fillStyle = '#0e0e0f'
     ctx.fillRect(0, 0, c.width, c.height)
     const k = Math.min(c.width / bitmap.width, c.height / bitmap.height)
     const w = bitmap.width * k, h = bitmap.height * k

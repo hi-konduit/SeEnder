@@ -6,7 +6,7 @@ import { useEditor } from '../core/store'
 import { EnderButton } from '../ender/EnderButton'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
 import { Icon } from './icons'
-import { useUi } from './uiState'
+import { hideInspector, useNarrow, useUi } from './uiState'
 import type { Dialog } from './uiState'
 import './Toolbar.css'
 
@@ -20,18 +20,21 @@ export function Toolbar() {
   const openDialog = (dialog: Dialog) => useUi.setState({ dialog })
   const drawer = useUi(s => s.drawer)
   const toggleDrawer = (which: 'browser' | 'inspector') => useUi.setState({ drawer: drawer === which ? null : which })
+  const narrow = useNarrow()
+  const hidden = useUi(s => s.inspectorHidden)
 
   return (
     <header className="toolbar" aria-label="Toolbar">
-      <div className="tb-group">
+      <span className="brand"><i><Icon name="film" /></i><b>SeEnder</b></span>
+      <div className="tb-group tb-history">
         <button className="icon-btn" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={() => useEditor.getState().undo()}><Icon name="undo" label="Undo" /></button>
         <button className="icon-btn" aria-label="Redo" title="Redo" disabled={!canRedo} onClick={() => useEditor.getState().redo()}><Icon name="redo" label="Redo" /></button>
       </div>
-      <button className="icon-btn narrow-only" aria-label="Media browser" title="Media browser" aria-pressed={drawer === 'browser'} onClick={() => toggleDrawer('browser')}>
-        <Icon name="panel-left" label="Media browser" />
+      <button className="icon-btn narrow-only tool" aria-label="Media browser" title="Media browser" aria-pressed={drawer === 'browser'} onClick={() => toggleDrawer('browser')}>
+        <Icon name="library" label="Media browser" /><span className="short">Media</span>
       </button>
-      <button className="btn" aria-label="Import media" title="Import media" onClick={() => void importFiles()}>
-        <Icon name="import" /><span className="lbl">Import</span>
+      <button className="btn tool" aria-label="Import media" title="Import media" onClick={() => void importFiles()}>
+        <Icon name="import" /><span className="lbl">Import</span><span className="short">Import</span>
       </button>
       <ProjectMenu />
       <ProjectName name={project.name} />
@@ -41,18 +44,19 @@ export function Toolbar() {
       <div className="tb-group tb-right">
         <BackupButton />
         <EnderButton />
-        <button className="btn" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">
-          <Icon name="import" /><span>Import XML</span>
+        <button className="btn quiet tool" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">
+          <Icon name="xml-in" /><span className="lbl">Import XML</span><span className="short">XML in</span>
         </button>
-        <button className="btn" aria-label="Export Final Cut XML" onClick={() => openDialog('xml-export')} title="Save the project as a Final Cut Pro .fcpxml file">
-          <Icon name="share" /><span>Export XML</span>
+        <button className="btn quiet tool" aria-label="Export Final Cut XML" onClick={() => openDialog('xml-export')} title="Save the project as a Final Cut Pro .fcpxml file">
+          <Icon name="xml-out" /><span className="lbl">Export XML</span><span className="short">XML out</span>
         </button>
         <Collab />
         <button className="btn primary" aria-label="Share: export movie" onClick={() => openDialog('movie')} title="Export a movie file">
-          <Icon name="share" /><span className="lbl">Export</span>
+          <Icon name="export" /><span className="lbl">Export</span>
         </button>
-        <button className="icon-btn narrow-only" aria-label="Inspector" title="Inspector" aria-pressed={drawer === 'inspector'} onClick={() => toggleDrawer('inspector')}>
-          <Icon name="panel-right" label="Inspector" />
+        <button className="icon-btn tool" aria-label="Inspector" title="Inspector" aria-pressed={narrow ? drawer === 'inspector' : !hidden}
+          onClick={() => (narrow ? toggleDrawer('inspector') : hideInspector(!hidden))}>
+          <Icon name="tune" label="Inspector" /><span className="short">Adjust</span>
         </button>
       </div>
     </header>
@@ -63,8 +67,8 @@ export function Toolbar() {
 function BackupButton() {
   const trouble = useBackup(s => (s.settings?.enabled && (s.status.kind === 'failed' || s.status.kind === 'conflict') ? statusText(s.status, s.settings) : ''))
   return (
-    <button className="btn" aria-label="Backup" title={trouble || 'Backup and light copies'} onClick={() => useUi.setState({ dialog: 'backup' })}>
-      <Icon name={trouble ? 'warning' : 'backup'} /><span className="lbl">Backup</span>
+    <button className={`btn quiet tool ${trouble ? 'trouble' : ''}`} aria-label="Backup" title={trouble || 'Backup and light copies'} onClick={() => useUi.setState({ dialog: 'backup' })}>
+      <Icon name={trouble ? 'warning' : 'backup'} /><span className="lbl">Backup</span><span className="short">Backup</span>
     </button>
   )
 }
@@ -119,9 +123,9 @@ function ProjectMenu() {
   }
 
   return (
-    <div className="projects" ref={ref}>
+    <div className="projects tool" ref={ref}>
       <button className="btn" aria-label="Projects" title="Projects" aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
-        <Icon name="folder" /><span className="lbl">Projects</span><Icon name="chevron" />
+        <Icon name="folder" /><span className="lbl">Projects</span><span className="short">Projects</span><Icon name="chevron" className="arrow" />
       </button>
       {open && (
         <div className="menu" role="menu" aria-label="Projects">

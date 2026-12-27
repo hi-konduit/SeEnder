@@ -1,20 +1,39 @@
-/* Colours after Final Cut Pro's dark window. Every module uses these names; each keeps its own css file beside its code. */
+@import './fonts.css';
+/* Google Vids' dark look: Material 3 tones. Surfaces are told apart by tone, not by lines. Every module uses these names; each keeps its own css file beside its code. */
 :root {
-  --bg: #161616; --panel: #242424; --panel-2: #2e2e2e; --line: #0c0c0c; --edge: #3a3a3a;
-  --text: #dcdcdc; --dim: #8e8e8e; --accent: #4a8df6; --select: #ffd426;
-  --clip-video: #35608f; --clip-audio: #2f7a55; --clip-title: #6d4f9c; --clip-gap: #2a2a2a;
-  --playhead: #f5f5f5; --skimmer: #ff5b4d;
-  --field: #1b1b1b; --hover: #3a3a3a;
-  --brilliant: #1baca6; --good: #81b64c; --ok: #8e8e8e; --slow: #f7c631; --blunder: #fa412d;
-  font: 12px/1.35 -apple-system, 'SF Pro Text', Inter, 'Noto Sans', system-ui, sans-serif;
-  color: var(--text); background: var(--bg); color-scheme: dark;
+  /* Surfaces, from the page up: page, card, control, hover. */
+  --bg: #131314; --panel: #1e1f20; --panel-2: #282a2c; --hover: #333537; --field: #282a2c;
+  /* --line parts two things on one card, --edge outlines a control. Both are quiet. */
+  --line: #333537; --edge: #444746;
+  --text: #e3e3e3; --dim: #c4c7c5;
+  /* The one loud colour, and what is written on it. */
+  --accent: #a8c7fa; --on-accent: #062e6f;
+  /* Chosen: a tab, a tool, a tile. */
+  --chosen: #004a77; --on-chosen: #c2e7ff;
+  --select: #a8c7fa; --snap: #fdd663;
+  --clip-video: #1f4e78; --clip-audio: #1e5a40; --clip-title: #5a3f82; --clip-gap: #232527;
+  --on-video: #d3e3fd; --on-audio: #b8f3d8; --on-title: #eaddff;
+  --playhead: #a8c7fa; --skimmer: #f2b8b5; --stage: #0e0e0f;
+  --brilliant: #1baca6; --good: #81b64c; --ok: #8e8e8e; --slow: #f7c631; --blunder: #ff7466;
+  --card: 16px; --gap: 8px; --bar: 56px;
+  --shadow: 0 2px 6px 2px rgb(0 0 0 / 0.3), 0 8px 24px rgb(0 0 0 / 0.4);
+  font: 13px/1.4 'Google Sans Flex', 'Google Sans', 'Noto Sans', system-ui, sans-serif;
+  color: var(--text); background: var(--bg); color-scheme: dark; accent-color: var(--accent);
+  scrollbar-color: #5f6368 transparent; scrollbar-width: thin;
 }
 * { box-sizing: border-box; }
-body { margin: 0; overflow: hidden; user-select: none; }
+body { margin: 0; overflow: hidden; user-select: none; background: var(--bg); }
 /* Native controls follow the dark window. */
-input[type='color'] { -webkit-appearance: none; appearance: none; width: 24px; height: 20px; padding: 0; border: 1px solid var(--edge); border-radius: 3px; background: none; cursor: default; }
-input[type='color']::-webkit-color-swatch-wrapper { padding: 2px; }
-input[type='color']::-webkit-color-swatch { border: 0; border-radius: 2px; }
-input[type='checkbox'] { accent-color: var(--accent); margin: 0; }
+input[type='color'] { -webkit-appearance: none; appearance: none; width: 32px; height: 32px; padding: 0; border: 1px solid var(--edge); border-radius: 50%; background: none; cursor: default; }
+input[type='color']::-webkit-color-swatch-wrapper { padding: 3px; }
+input[type='color']::-webkit-color-swatch { border: 0; border-radius: 50%; }
+input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; flex: none; }
+input[type='range'] { -webkit-appearance: none; appearance: none; height: 20px; background: none; cursor: default; }
+input[type='range']::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--edge); }
+input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--accent); }
+input[type='range']::-moz-range-track { height: 4px; border-radius: 2px; background: var(--edge); }
+input[type='range']::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
+input[type='range']:disabled { opacity: 0.38; }
 button, input, select, textarea { font: inherit; color: inherit; }
-.timeline { background: var(--bg); min-height: 0; overflow: hidden; position: relative; }
+button:focus-visible, select:focus-visible, summary:focus-visible, input[type='range']:focus-visible, input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.timeline { min-height: 0; overflow: hidden; position: relative; }

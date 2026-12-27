@@ -1,12 +1,7 @@
-/* Fingers and narrow windows: every button is at least 32 px tall. `.app` outranks each panel's own size. */
+/* Fingers and narrow windows: every button is at least 32 px tall, the ones used most 36 or 40. `.app` outranks each panel's own size. */
 @media (max-width: 999px), (pointer: coarse) {
-  .app .btn, .app .icon-btn, .app .field, .app .seg button, .app .tile-menu button, .app .menu-row { min-height: 32px; }
-  .app .icon-btn { min-width: 32px; }
-  .app .browser-head, .app .panel-head { height: 40px; }
-  .app .tl-header { height: 40px; }
-  .app .tl-header button, .app .viewer-bar button { min-height: 32px; min-width: 32px; }
-}
-/* Phones: the toolbar is several lines tall, so an open drawer takes the whole height and closes with its own button. */
-@media (max-width: 599px) {
-  .app .browser.drawer-open, .app .inspector.drawer-open { top: 0; }
+  .app .btn, .app .field, .app .tile-menu button, .app .menu-row { min-height: 36px; }
+  .app .icon-btn { min-width: 36px; min-height: 36px; }
+  .app .seg button, .app .tl-tools button { min-height: 32px; }
+  .app .viewer-bar button { min-height: 36px; min-width: 36px; }
 }
