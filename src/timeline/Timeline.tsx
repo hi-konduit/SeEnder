@@ -910,8 +910,10 @@ export function Timeline() {
           onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
           onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }}>
           <div className="tl-content" style={{ width: contentW, height: layout.height }}>
-            <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
-            <div className="tl-drawn" style={moving ? { contentVisibility: 'hidden' } : undefined}>{clips}</div>
+            <div className="tl-drawn" style={moving ? { contentVisibility: 'hidden' } : undefined}>
+              <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
+              {clips}
+            </div>
             {!shown.storyline.length && <div className="tl-empty" style={{ top: layout.storyTop, height: STORY_H, width: view.width - PAD * 2 }}>Drag media here</div>}
           </div>
         </div>

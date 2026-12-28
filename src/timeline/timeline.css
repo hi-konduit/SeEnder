@@ -16,8 +16,9 @@
 .tl-ruler { flex: none; width: 100%; display: block; background: #191a1b; cursor: default; }
 .tl-scroll { flex: 1; min-height: 0; overflow: auto; }
 .tl-content { position: relative; overflow: hidden; }
-/* A layer of its own: otherwise the browser sorts every clip again among the lines above them at each change. */
-.tl-drawn { position: absolute; inset: 0; will-change: transform; }
+/* A layer of its own: otherwise the browser sorts every clip again among the lines above them at each change.
+   Not with will-change, and not see-through: either one makes the letters softer than on the moving picture. */
+.tl-drawn { position: absolute; inset: 0; backface-visibility: hidden; background: var(--bg); }
 /* Stands in for the clips while the view moves. The pointer reaches through it. */
 .tl-motion, .tl-box { position: absolute; left: 0; display: block; pointer-events: none; }
 .tl-motion[hidden], .tl-box[hidden] { display: none; }
