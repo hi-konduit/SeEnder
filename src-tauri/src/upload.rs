@@ -35,7 +35,8 @@ fn free(check: &str) -> bool {
         let mut socket = TcpStream::connect_timeout(&address, wait).ok()?;
         socket.set_read_timeout(Some(wait)).ok()?;
         socket.set_write_timeout(Some(wait)).ok()?;
-        write!(socket, "GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n").ok()?;
+        // In one piece: a server that answers after the first piece closes the line on the rest, and its answer is lost.
+        socket.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
         let mut answer = String::new();
         // A server that keeps the line open ends in a timeout; what it sent is still there.
         let _ = socket.take(4096).read_to_string(&mut answer);
