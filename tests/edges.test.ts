@@ -72,6 +72,13 @@ describe('edits that must not change the film', () => {
   it('a trip through Final Cut XML', () => {
     expect(everyFilm(14, p => firstDifference(filmOf(p), filmOf(importFcpxml(exportFcpxml(p).xml).project)))).toEqual([])
   })
+  it('a second trip, after more edits on what came in', () => {
+    expect(everyFilm(10, (p, r) => {
+      let q = importFcpxml(exportFcpxml(p).xml).project
+      play(Math.floor(r() * 1e6), 8, x => { q = x }, q)
+      return ops.projectDuration(q) > 3000 ? null : firstDifference(filmOf(q), filmOf(importFcpxml(exportFcpxml(q).xml).project))
+    })).toEqual([])
+  })
 })
 
 describe('edits that change one place only', () => {

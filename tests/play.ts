@@ -10,11 +10,11 @@ const asset = (id: string, kind: Asset['kind'], seconds: number): Asset =>
 
 const PROPS: KeyProp[] = ['x', 'y', 'scale', 'rotation', 'opacity', 'volumeDb']
 
-export function play(seed: number, steps: number, after: (p: Project, step: string) => void) {
+export function play(seed: number, steps: number, after: (p: Project, step: string) => void, from?: Project) {
   const r = random(seed), int = (a: number, b: number) => a + Math.floor(r() * (b - a + 1)), pick = <T>(a: T[]) => a[int(0, a.length - 1)]
   let p = ops.createProject('fuzz')
   for (const a of [asset('a', 'video', 4), asset('b', 'video', 2.53), asset('s', 'audio', 3), asset('i', 'image', 0)]) p = ops.addAsset(p, a)
-  p = ops.appendClips(p, ['a', 'b', 'a'].map(k => ops.clipFromAsset(p, p.assets[k])))
+  p = from ?? ops.appendClips(p, ['a', 'b', 'a'].map(k => ops.clipFromAsset(p, p.assets[k])))
   const edits: Record<string, () => Project> = {
     append: () => ops.appendClips(p, [ops.clipFromAsset(p, pick(Object.values(p.assets)))]),
     insert: () => ops.insertClips(p, [ops.clipFromAsset(p, pick(Object.values(p.assets)), int(0, 20), int(5, 50))], int(0, 300), r() < 0.5),

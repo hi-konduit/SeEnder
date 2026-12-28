@@ -220,10 +220,10 @@ describe('import reads what other programs write', () => {
     expect(deep?.offset).toBe(5)
   })
 
-  it('leaves out a clip, sync-clip or ref-clip and says so', () => {
+  it('leaves out a ref-clip to nothing and says so, and opens a sync-clip with one file', () => {
     const r = importFcpxml(sample('1.11', '<ref-clip ref="r2" offset="300/30s" duration="30/30s"/><sync-clip offset="330/30s" duration="30/30s" name="sync"><spine><asset-clip ref="r2" offset="0s" start="0s" duration="30/30s"/></spine></sync-clip>'))
     expect(r.notes.some(n => n.includes('reference clip'))).toBe(true)
-    expect(r.notes.some(n => n.includes('synchronised'))).toBe(true)
+    expect(r.project.storyline.at(-1)).toMatchObject({ kind: 'media', name: 'sync', duration: 30, start: 0 })
   })
 
   it('fails with a plain message on a file that is not FCPXML', () => {
