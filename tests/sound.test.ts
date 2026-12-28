@@ -6,6 +6,7 @@ import { duck, voiceSpans } from '../src/core/duck'
 import { coefficients, EQ_BANDS, EQ_PRESETS } from '../src/core/eq'
 import * as ops from '../src/core/ops'
 import type { Asset, Id, Project } from '../src/core/types'
+import { renderPlan } from '../src/platform/render-plan'
 import { gainAt, mix, soundsOf, type Sound, type SoundReader } from '../src/media/sound'
 
 const RATE = 48000
@@ -224,5 +225,56 @@ describe('ducking', () => {
     // Spans too close to come back up in between are one dip.
     const two = duck(p, music, [{ from: 100, to: 110 }, { from: 125, to: 140 }])
     expect(ops.findPlaced(two, music)!.clip.keys!.volumeDb).toHaveLength(4)
+  })
+
+  /** The level of a clip's sound at a moment, in dB. */
+  const level = (sounds: { from: number; to: number }[], t: number) => {
+    const on = sounds.filter(s => s.from <= t && t < s.to)
+    return Math.round(20 * Math.log10(on.reduce((g, s) => g + gainAt(s as Sound, t), 0)) * 100) / 100
+  }
+
+  it('one dip under voices that overlap, on any lane; EQ and the voice\'s own level do not break it; the native export plays the same', () => {
+    const { p, voice, words } = film()
+    // A second person talks over the first one from 9 s to 9.8 s, and between 3 and 3.6 s.
+    let q = ops.addAsset(p, asset('guest'))
+    q = ops.connectClip(q, ops.clipFromAsset(q, q.assets.guest, 0, 60), 250, -3)
+    q = ops.updateClip(q, voice, { eq: 'voice', volumeDb: -6 })
+    q = ops.updateClip(q, q.storyline[0].connected[0].id, { eq: 'bass' })
+    const both = (id: Id) => id === 'guest' ? analysis(120, t => t < 2)(id) : words(id)
+    const music = q.storyline[0].connected[0].id
+    expect(voiceSpans(q, music, both)).toEqual([{ from: 90, to: 150 }, { from: 250, to: 330 }])
+    const done = duck(q, music, voiceSpans(q, music, both))
+    const assets = Object.fromEntries(Object.values(done.assets).map(a => [a.id, { ...a, path: `/${a.name}` }]))
+    const plan = renderPlan({ ...done, assets }, { format: 'mp4', width: 1920, height: 1080, fps: done.settings.fps, videoBitrate: 1, audioBitrate: 1 })
+    const web = soundsOf(done).filter(s => s.assetId === 'music')
+    const native = plan.sounds.filter(s => plan.files[s.file].assetId === 'music').map(({ eq: _, ...s }) => s)
+    for (const [t, db] of [[1, 0], [4, -11], [7, 0], [8.5, -11], [9.5, -11], [10.9, -11], [12, 0]]) {
+      expect(level(web, t)).toBe(db)
+      expect(level(native, t)).toBe(db)
+    }
+  })
+
+  it('a voice turned down to nothing for a part, also by the compound it is in, does not hold the music down there', () => {
+    const { p, music, voice, words } = film()
+    // The voice's second part (10 s to 11 s of the film) is turned off with keyframes.
+    const off = (id: Id, q: Project) => {
+      const at = ops.findPlaced(q, id)!.at
+      return setKeys(q, id, 'volumeDb', [{ frame: 240 - at, value: 0 }, { frame: 241 - at, value: -96 }])
+    }
+    expect(voiceSpans(off(voice, p), music, words)).toEqual([{ from: 90, to: 150 }])
+    const g = groupClips(p, [voice])
+    expect(voiceSpans(off(g.id!, g.project), music, words)).toEqual([{ from: 90, to: 150 }])
+  })
+
+  it('talking from the first frame: no keyframe before the start of the music file', () => {
+    const { p, music } = film()
+    for (const from of [-4, 0, 2]) {
+      const q = duck(p, music, [{ from, to: 60 }]), c = ops.findPlaced(q, music)!.clip
+      expect(Math.min(...c.keys!.volumeDb!.map(k => k.at))).toBeGreaterThanOrEqual(0)
+      // As if the ramp had begun before the start: 5 frames down, 2 of them still to go.
+      if (from === 2) expect(level(soundsOf(q).filter(s => s.assetId === 'music'), 0)).toBe(-6.6)
+      expect(level(soundsOf(q).filter(s => s.assetId === 'music'), 1)).toBe(-11)
+      expect(duck(q, music, [{ from, to: 60 }])).toBe(q)
+    }
   })
 })

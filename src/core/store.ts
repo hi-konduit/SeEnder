@@ -48,6 +48,9 @@ export interface Room {
 let room: Room | null = null
 export const setRoom = (r: Room | null) => { room = r }
 
+/** Whether the drag in progress has made its undo step yet. Without one, a merged edit would hide in the step before it. */
+let stepOpen = false
+
 export const settle = (p: Project, s: Pick<EditorState, 'selection' | 'playhead'>) => ({
   project: p,
   selection: s.selection.filter(id => findPlaced(p, id)),
@@ -61,9 +64,12 @@ export const useEditor = create<EditorState>((set, get) => ({
   edit(fn, merge = false) {
     const s = get()
     const next = fn(s.project)
+    if (!merge) stepOpen = false
     if (next === s.project) return
+    merge = merge && stepOpen
+    stepOpen = true
     if (room) return room.edit(s.project, next, merge)
-    set({ ...settle(next, s), past: merge && s.past.length ? s.past : [...s.past, s.project].slice(-UNDO_LIMIT), future: [] })
+    set({ ...settle(next, s), past: merge ? s.past : [...s.past, s.project].slice(-UNDO_LIMIT), future: [] })
   },
   addAssets(assets, settings) {
     const s = get()
@@ -79,18 +85,23 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ project: add(s.project), past: s.past.map(add), future: s.future.map(add) })
   },
   undo() {
+    stepOpen = false
     if (room) return room.undo()
     const s = get()
     const prev = s.past.at(-1)
     if (prev) set({ ...settle(prev, s), past: s.past.slice(0, -1), future: [s.project, ...s.future] })
   },
   redo() {
+    stepOpen = false
     if (room) return room.redo()
     const s = get()
     const [next, ...future] = s.future
     if (next) set({ ...settle(next, s), past: [...s.past, s.project], future })
   },
-  load: project => set({ project, past: [], future: [], selection: [], playhead: 0, rate: 0 }),
+  load(project) {
+    stepOpen = false
+    set({ project, past: [], future: [], selection: [], playhead: 0, rate: 0 })
+  },
   select: selection => set({ selection }),
   seek: frame => set(s => ({ playhead: Math.max(0, Math.min(Math.round(frame), projectDuration(s.project))) })),
   setRate: rate => set({ rate }),

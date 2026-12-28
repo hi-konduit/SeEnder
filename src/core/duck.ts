@@ -28,20 +28,19 @@ const joined = (spans: Span[], gap: number) => spans.sort((a, b) => a.from - b.f
 
 /**
  * Seconds of a storyline's own time where one of its clips is heard. A part of a file counts when it is within 25 dB of
- * that file's loud parts (and above FLOOR). Long music does not count; the rule for that: a sound file on a lane below
+ * that file's loud parts (and above FLOOR). `gain` is the volume of what holds this storyline, in dB at a frame of it. Long music does not count; the rule for that: a sound file on a lane below
  * the storyline, longer than 20 s, quiet for less than 5% of it.
  */
-function heard(p: Project, storyline: StoryItem[], skip: (c: Clip) => boolean, analysis: (assetId: Id) => AssetAnalysis | undefined, gain: number, seen: Set<Id>): Span[] {
+function heard(p: Project, storyline: StoryItem[], skip: (c: Clip) => boolean, analysis: (assetId: Id) => AssetAnalysis | undefined, gain: (frame: number) => number, seen: Set<Id>): Span[] {
   const fps = fpsOf(p.settings.fps)
   const out: Span[] = []
   const look = (c: Clip, at: number, lane: number) => {
     if (!c.enabled || c.use === 'video' || skip(c)) return
-    const volume = (frame: number) => valueAt(c, 'volumeDb', frame) + gain
+    const volume = (frame: number) => valueAt(c, 'volumeDb', frame) + gain(at + frame)
     if (c.kind === 'compound') {
       const inside = c.compoundId ? p.compounds?.[c.compoundId] : undefined
       if (!inside || seen.has(inside.id)) return
-      // The compound's own volume at its middle stands for all of it.
-      const spans = heard(p, inside.storyline, skip, analysis, volume(c.duration / 2), new Set([...seen, inside.id]))
+      const spans = heard(p, inside.storyline, skip, analysis, frame => volume(frame - c.start), new Set([...seen, inside.id]))
       for (const s of spans) {
         const from = Math.max(s.from, c.start / fps), to = Math.min(s.to, (c.start + c.duration) / fps)
         if (to > from) out.push({ from: from + (at - c.start) / fps, to: to + (at - c.start) / fps })
@@ -86,7 +85,7 @@ export function voiceSpans(p: Project, exceptId: Id, analysis: (assetId: Id) => 
   // Another piece of the same file is more of the same music, not a voice over it.
   const own = findPlaced(p, exceptId)?.clip.assetId
   const skip = (c: Clip) => c.id === exceptId || (own !== undefined && c.assetId === own)
-  return joined(heard(p, p.storyline, skip, analysis, 0, new Set()), PAUSE - 1e-6)
+  return joined(heard(p, p.storyline, skip, analysis, () => 0, new Set()), PAUSE - 1e-6)
     .filter(s => s.to - s.from >= BLIP)
     .map(s => ({ from: Math.floor(s.from * fps + 1e-6), to: Math.ceil(s.to * fps - 1e-6) }))
 }
@@ -106,8 +105,13 @@ export function duck(p: Project, id: Id, spans: { from: number; to: number }[], 
   // Too close to come up in between: stay down.
   const low = joined(near, down + up)
   if (!low.length) return p
+  // A file has nothing before its start: a ramp that would begin there begins at the start, part of the way down.
+  const rampDown = (from: number) => {
+    const frame = Math.max(from - down, -c.start)
+    return frame < from ? [{ frame, value: c.volumeDb + (db * (frame - from + down)) / down }] : []
+  }
   const q = setKeys(p, id, 'volumeDb', low.flatMap(s => [
-    { frame: s.from - down, value: c.volumeDb }, { frame: s.from, value: c.volumeDb + db },
+    ...rampDown(s.from), { frame: Math.max(s.from, -c.start), value: c.volumeDb + db },
     { frame: s.to, value: c.volumeDb + db }, { frame: s.to + up, value: c.volumeDb },
   ]))
   return JSON.stringify(findPlaced(q, id)!.clip.keys?.volumeDb) === JSON.stringify(c.keys?.volumeDb) ? p : q

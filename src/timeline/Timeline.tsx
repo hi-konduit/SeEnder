@@ -427,21 +427,23 @@ export function Timeline() {
     const db = volume ? valueAt(g.clip, 'volumeDb', frame) : 0
     const pick: KeyPick = { id, at: g.clip.start + frame, volume }
     useControls.setState({ key: pick })
-    let result: { project: Project; to: number } | null = null
+    // Done again on the film as it is at the end: someone else may have changed it during the drag.
+    let result: ((q: Project) => Project) | null = null
     lastKey.current = ''
     track(e, (p, dragged) => {
       if (!dragged) return
       const to = localAt(frame + Math.round((p.clientX - e.clientX) / useEditor.getState().pxPerFrame), 0, g.clip.duration)
       const level = Math.max(MIN_DB, Math.min(MAX_DB, Math.round((db + (e.clientY - p.clientY) * 0.5) * 10) / 10))
-      let project = moveKeys(base, id, props, frame, to)
-      if (volume) project = setKey(project, id, 'volumeDb', to, level)
-      result = { project, to }
+      const op = result = (q: Project) => {
+        const moved = moveKeys(q, id, props, frame, to)
+        return volume ? setKey(moved, id, 'volumeDb', to, level) : moved
+      }
       useControls.setState({ key: { ...pick, at: g.clip.start + to } })
-      setPreview(`key:${to}:${level}`, () => ({ project, ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
+      setPreview(`key:${to}:${level}`, () => ({ project: op(base), ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
       showTip(p, volume ? `${level.toFixed(1)} dB  |  ${timecode(g.at + to, base.settings.fps)}` : timecode(g.at + to, base.settings.fps))
     }, dragged => {
       if (!dragged) return useEditor.getState().seek(g.at + frame)
-      if (result && result.project !== base) { const done = result.project; useEditor.getState().edit(() => done) }
+      if (result) useEditor.getState().edit(result)
     }, () => useControls.setState({ key: pick }))
   }
 
@@ -460,18 +462,21 @@ export function Timeline() {
     const layout = now.current.layout
     const keys = g.clip.keys?.volumeDb
     const level = (v: number, by: number) => Math.max(MIN_DB, Math.min(MAX_DB, Math.round((v + by) * 10) / 10))
-    let result: Project | null = null
+    let result: ((q: Project) => Project) | null = null
     lastKey.current = ''
     track(e, (p, dragged) => {
       if (!dragged) return
       const by = (e.clientY - p.clientY) * 0.5
       // With keyframes the whole line moves, so its shape stays.
-      const next = result = keys
-        ? ops.updateClip(base, id, { keys: { ...g.clip.keys, volumeDb: keys.map(k => ({ ...k, value: level(k.value, by) })) } })
-        : ops.updateClip(base, id, { volumeDb: level(g.clip.volumeDb, by) })
-      setPreview(`vol:${by}`, () => ({ project: next, ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
+      const op = result = (q: Project) => {
+        const other = ops.findPlaced(q, id)?.clip.keys
+        return ops.updateClip(q, id, keys
+          ? { keys: { ...other, volumeDb: keys.map(k => ({ ...k, value: level(k.value, by) })) } }
+          : { volumeDb: level(g.clip.volumeDb, by) })
+      }
+      setPreview(`vol:${by}`, () => ({ project: op(base), ids: [], layout, snap: null, trim: { id, edge: 'start', limit: false } }))
       showTip(p, `${level(valueAt(g.clip, 'volumeDb', at.raw - g.at), by).toFixed(1)} dB`)
-    }, dragged => { if (dragged && result) { const done = result; useEditor.getState().edit(() => done) } }, () => {})
+    }, dragged => { if (dragged && result) useEditor.getState().edit(result) }, () => {})
   }
 
   const startBox = (e: React.PointerEvent, at: ReturnType<typeof probe>, additive: boolean) => {
