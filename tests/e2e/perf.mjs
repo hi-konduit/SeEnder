@@ -3,7 +3,7 @@
  *   node tests/e2e/perf.mjs [name]
  * The film: 50 clips on 6 tracks (storyline, two above, three below) with pictures and waveforms.
  * SEENDER_CLIPS  another number of clips (default 50).   SEENDER_SLOW  slow the processor this many times (default 4, about a school laptop).
- * SEENDER_ONLY   comma-separated parts (skim, scrub, zoom, scroll, trim, drag, box, split, play, memory).
+ * SEENDER_ONLY   comma-separated parts (skim, scrub, zoom, settle, scroll, trim, drag, box, split, play, memory).
  * SEENDER_ROUNDS how often the memory part repeats its work (default 8).
  * SEENDER_PERF   folder for <name>.json and <name>.png (default: a temporary one).
  * SEENDER_PROFILE=1  also list the functions that took the most time in each part.
@@ -163,6 +163,13 @@ try {
     await page.mouse.move(area.x + area.width / 2, story)
     await page.keyboard.down('Control')
     for (let i = 0; i < 100; i++) { await page.mouse.wheel(0, i % 50 < 25 ? -by : by); await wait(8) }
+    await page.keyboard.up('Control')
+  })
+  // The moment the hand rests: a few steps of zoom, then half a second of nothing, over and over.
+  await part('settle', 12, async () => {
+    await page.mouse.move(area.x + area.width / 2, story)
+    await page.keyboard.down('Control')
+    for (let i = 0; i < 12; i++) { for (let k = 0; k < 5; k++) { await page.mouse.wheel(0, i % 6 < 3 ? -30 : 30); await wait(16) } await wait(500) }
     await page.keyboard.up('Control')
   })
   for (let i = 0; i < 4; i++) await page.keyboard.press('Control+=')

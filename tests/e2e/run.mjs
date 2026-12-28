@@ -3,7 +3,7 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
- * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, phone touch, light copies).
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, painted, keys, phone touch, light copies).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
 import { execFileSync } from 'node:child_process'
@@ -103,7 +103,7 @@ async function filmstripRetry() {
     const make = OffscreenCanvas.prototype.transferToImageBitmap, end = Date.now() + 5000
     let n = 0
     OffscreenCanvas.prototype.transferToImageBitmap = function () {
-      if (this.height < 100 && Date.now() < end && n++ % 3 === 0) throw new Error('test: this picture fails')
+      if (this.height < 100 && Date.now() < end && n++ % 3 === 0 && (window.failed = (window.failed ?? 0) + 1)) throw new Error('test: this picture fails')
       return make.call(this)
     }
   })
@@ -112,14 +112,154 @@ async function filmstripRetry() {
   await page.waitForTimeout(2000)
   await page.screenshot({ path: path.join(out, 'film-1-failing.png') })
   let filled = await strips(page)
-  check('filmstrip: the test really makes holes', filled.some(x => x < 99), `${filled.join(' ')} % full`)
+  check('filmstrip: the test really makes pictures fail', await page.evaluate(() => window.failed) > 0, `${filled.join(' ')} % full, ${await page.evaluate(() => window.failed)} failed`)
   for (let i = 0; i < 40 && !filled.every(x => x >= 99); i++) { await page.waitForTimeout(500); filled = await strips(page) }
   await page.screenshot({ path: path.join(out, 'film-2-after.png') })
   check('filmstrip: failed pictures are asked for again until there are no holes', filled.length === videos.length && filled.every(x => x >= 99), `${filled.join(' ')} % full`)
   await context.close()
 }
 
-/** While the zoom moves the drawn clips are only stretched: they must stand where they belong all the time, and be sharp at rest. */
+/** The window with the keyboard shortcuts: opened by ? and by its button, closed by Escape, and every key it lists does something. */
+async function keysWindow() {
+  for (const [width, height] of [[1440, 900], [1180, 820], [1024, 768], [820, 1180], [390, 844]]) {
+    const { context, page, problems } = await openPage(width, height)
+    const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' }), open = () => dialog.isVisible()
+    await page.locator('.toolbar').waitFor()
+    await page.evaluate(async () => {
+      const ops = await import('/src/core/ops.ts'), s = window.editor.getState()
+      s.edit(p => ops.appendClips(p, [ops.titleClip(p, 'One'), ops.titleClip(p, 'Two')]))
+      s.select([window.editor.getState().project.storyline[0].id])
+    })
+    await page.waitForTimeout(200)
+    await page.keyboard.press('?')
+    const byKey = await open()
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(out, `keys-${width}.png`) })
+    const fit = await dialog.evaluate(el => {
+      const r = el.getBoundingClientRect(), body = el.querySelector('.modal-body')
+      const cut = [...el.querySelectorAll('.shortcuts dl > div, .shortcuts section')].filter(x => x.scrollWidth > x.clientWidth + 1 || x.getBoundingClientRect().right > r.right).map(x => x.innerText)
+      return { inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, scrolls: body.scrollHeight - body.clientHeight, cut }
+    })
+    check(`keys ${width}: ? opens the list, all of it is there`, byKey && fit.inside && !fit.cut.length && (width < 600 || fit.scrolls <= 0), JSON.stringify(fit))
+    await page.keyboard.press('Delete')
+    await page.keyboard.press('Escape')
+    const s = await state(page)
+    check(`keys ${width}: Escape closes it, and the clips behind it were not touched`, !await open() && s.clips.length === 2 && s.selection.length === 1, `${s.clips.length} clips, ${s.selection.length} selected`)
+    await page.keyboard.press('?')
+    await page.keyboard.press('?')
+    check(`keys ${width}: ? closes it too`, !await open())
+    const button = page.getByRole('button', { name: 'Keyboard shortcuts' })
+    if (width >= 600) {
+      await button.click()
+      const shown = await open()
+      await page.keyboard.press('Escape')
+      await page.locator('.project-name').click()
+      await page.keyboard.type('What?')
+      check(`keys ${width}: the button opens it, typing a ? in a name does not`, shown && !await open())
+      await page.keyboard.press('Escape')
+    } else check(`keys ${width}: no button on a phone`, !await button.isVisible())
+    const cut = await page.evaluate(() => [...document.querySelectorAll('.toolbar button')].filter(b => b.offsetParent).filter(b => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 0.5 }).map(b => b.title))
+    check(`keys ${width}: the toolbar still fits`, await noOverflow(page) && !cut.length, cut.join(', '))
+    if (width === 1440) {
+      const dead = await page.evaluate(async () => {
+        const { SHORTCUTS } = await import('/src/ui/shortcutList.ts'), { handleKey } = await import('/src/timeline/shortcuts.ts'), { useUi } = await import('/src/ui/uiState.ts')
+        const names = { Space: ' ', '←': 'ArrowLeft', '→': 'ArrowRight', '↑': 'ArrowUp', '↓': 'ArrowDown', Esc: 'Escape' }, dead = []
+        const cmd = { dragging: () => false, zoomBy() {}, fit() {}, edge: { current: null }, setEdge() {}, notice() {}, speedMenu() {} }
+        const start = window.editor.getState().project
+        for (const { items } of SHORTCUTS) for (const item of items) if (!item.hand) for (const combo of item.keys) {
+          // These belong to the browser panel, and have checks of their own.
+          if (['E', 'W', 'Q', 'I', 'O'].includes(combo)) continue
+          window.editor.getState().load(start)
+          window.editor.getState().select([start.storyline[0].id])
+          const parts = combo.endsWith('++') ? [...combo.slice(0, -2).split('+'), '+'] : combo.split('+'), last = parts.pop()
+          const letter = /^[A-Z]$/.test(last)
+          const e = new KeyboardEvent('keydown', { key: names[last] ?? (letter ? last.toLowerCase() : last), code: letter ? `Key${last}` : '', ctrlKey: parts.includes('Mod'), shiftKey: parts.includes('Shift'), altKey: parts.includes('Alt') })
+          if (!handleKey(e, cmd)) dead.push(combo)
+          useUi.setState({ dialog: null })
+        }
+        return dead
+      })
+      check('keys: every key in the list does something', !dead.length, dead.join(' '))
+    }
+    check(`keys ${width}: no errors on the page`, !problems.length, problems.join(' | '))
+    await context.close()
+  }
+}
+
+/** While the view moves one painted picture stands in for the clips. It must look like them: every kind of clip, at several zooms, compared pixel by pixel. */
+async function painted() {
+  const { context, page, problems } = await openPage(1440, 900)
+  await importMedia(page, media)
+  const ids = await page.evaluate(async sound => {
+    const ops = await import('/src/core/ops.ts'), craft = await import('/src/core/craft.ts'), { getState } = window.editor
+    let ids
+    getState().edit(p => {
+      const all = Object.values(p.assets), films = all.filter(a => a.hasVideo), voice = all.find(a => a.name === sound)
+      const add = (length, more = {}) => { const c = { ...ops.clipFromAsset(p, films[p.storyline.length % films.length], 0, length), ...more }; p = ops.appendClips(p, [c]); return c.id }
+      const plain = add(100, { name: 'A very long name that never fits into a clip, whatever the zoom is' })
+      const slow = add(80), fast = add(90), off = add(70, { enabled: false }), faded = add(110, { fadeIn: 20, fadeOut: 25 })
+      const keyed = add(90), one = add(60), two = add(60), last = add(90, { volumeDb: -9 })
+      p = craft.setSpeed(p, slow, 0.5)
+      p = craft.setSpeeds(p, fast, [{ share: 0.4, rate: 2 }, { share: 0.6, rate: 0.5 }])
+      p = ops.connectClip(p, ops.titleClip(p, 'Über title', {}, 2), 30)
+      p = ops.connectClip(p, { ...ops.clipFromAsset(p, films[1], 0, 70), use: 'video' }, 150)
+      p = ops.connectClip(p, ops.clipFromAsset(p, voice, 0, 120), 60)
+      p = ops.connectClip(p, { ...ops.clipFromAsset(p, voice, 0, 60), enabled: false }, 100)
+      for (const [frame, value] of [[10, 0], [40, -20], [70, 0]]) { p = craft.setKey(p, keyed, 'volumeDb', frame, value); p = craft.setKey(p, keyed, 'scale', frame, 1 + frame / 100) }
+      p = craft.groupClips(p, [one, two], 'Two in one').project
+      p = ops.addDissolve(p, plain, 20).project
+      p = ops.replaceWithGap(p, [last])
+      ids = { plain, slow, keyed, faded }
+      return p
+    })
+    return ids
+  }, path.basename(sound))
+  // The view comes to rest only when this test lets it.
+  await page.evaluate(() => { const set = window.setTimeout; window.setTimeout = (f, ms, ...a) => (window.hold && ms === 120 ? (window.rest = f, 0) : set(f, ms, ...a)) })
+  const area = await page.locator('.tl-scroll').boundingBox()
+  const clip = { x: area.x, y: area.y, width: area.width - 12, height: area.height - 12 }
+  const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  const pixels = file => execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 28 })
+  /** A screenshot once nothing changes any more: small pictures come in after a while, later on a busy computer. */
+  const still = async file => {
+    let last = null
+    for (let i = 0; i < 20; i++) {
+      await page.waitForTimeout(1000)
+      const now = await page.screenshot({ path: file, clip })
+      if (last?.equals(now)) return
+      last = now
+    }
+  }
+  for (const [name, turns, chosen, left] of [['whole', 0, 'keyed', 0], ['near', 5, 'faded', 200], ['close', 10, 'keyed', 1500], ['far', -6, 'slow', 0]]) {
+    await page.keyboard.press('Shift+Z')
+    await page.evaluate(id => window.editor.getState().select([id]), ids[chosen])
+    await page.waitForTimeout(300)
+    await page.evaluate(() => { window.hold = true })
+    await page.mouse.move(area.x + 200, area.y + 60)
+    await page.keyboard.down('Control')
+    for (let i = 0; i < Math.abs(turns); i++) { await page.mouse.wheel(0, turns > 0 ? -60 : 60); await frame() }
+    await page.keyboard.up('Control')
+    await page.mouse.move(5, 5)
+    // A small push, so that the pictures of exactly this place are asked for too.
+    await page.evaluate(async left => { const sc = document.querySelector('.tl-scroll'); sc.scrollLeft = left + 3; await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); sc.scrollLeft = left }, left)
+    const moving = await page.evaluate(() => !document.querySelector('.tl-motion').hidden)
+    const files = ['moving', 'rest'].map(x => path.join(out, `painted-${name}-${x}.png`))
+    await still(files[0])
+    await page.evaluate(() => { window.hold = false; window.rest?.(); window.rest = null })
+    const resting = await page.evaluate(() => document.querySelector('.tl-motion').hidden)
+    await still(files[1])
+    const [a, b] = files.map(pixels), W = Math.round(clip.width), rows = new Map()
+    let wrong = 0
+    for (let i = 0; i < a.length; i += 3) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 48) { wrong++; const y = Math.floor(i / 3 / W); rows.set(y, (rows.get(y) ?? 0) + 1) }
+    const share = 100 * wrong / (a.length / 3)
+    check(`painted: ${name}: the moving timeline looks like the one at rest`, moving && resting && a.length === b.length && share < 0.15,
+      `${share.toFixed(3)} % of the pixels differ, most in rows ${[...rows].sort((x, y) => y[1] - x[1]).slice(0, 6).map(([y, n]) => `${y}:${n}`).join(' ')}`)
+  }
+  check('painted: no errors on the page', !problems.length, problems.join(' | '))
+  await context.close()
+}
+
+/** While the zoom moves a painted picture stands in for the clips: they must stand where they belong all the time, and be sharp at rest. */
 async function zooming() {
   const { context, page, problems } = await openPage(1440, 900)
   const shot = name => page.screenshot({ path: path.join(out, `${name}.png`) })
@@ -147,7 +287,24 @@ async function zooming() {
       const b = document.querySelector(`[data-id="${c.clip.id}"]`)?.getBoundingClientRect()
       if (b) worst = Math.max(worst, Math.abs(b.left - left), Math.abs(b.right - right)); else missing++
     }
-    return { worst, missing, seen, stretched: !!document.querySelector('.tl-drawn').style.transform }
+    return { worst, missing, seen, moving: !document.querySelector('.tl-motion').hidden }
+  })
+  /** The same for the painted picture: at the start of every storyline clip in view stands its dark edge, beside the name. */
+  const offPainted = () => page.evaluate(() => {
+    const s = window.editor.getState(), sc = document.querySelector('.tl-scroll'), c = document.querySelector('.tl-motion')
+    if (c.hidden) return { moving: false, wrong: 0, seen: 0 }
+    const y = parseFloat(document.querySelector('.tl-lane0').style.top) - sc.scrollTop + 11
+    const row = c.getContext('2d').getImageData(0, Math.round(y * devicePixelRatio), c.width, 1).data
+    const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim().match(/[0-9a-f]{2}/gi).map(x => parseInt(x, 16))
+    let at = 0, wrong = 0, seen = 0
+    for (const clip of s.project.storyline) {
+      const x = Math.round(12 + at * s.pxPerFrame) - Math.round(sc.scrollLeft)
+      at += clip.duration
+      if (x < 1 || x >= c.width - 1) continue
+      seen++
+      if (![-1, 0, 1].some(d => bg.every((v, i) => Math.abs(row[(x + d) * 4 + i] - v) < 12))) wrong++
+    }
+    return { moving: true, wrong, seen }
   })
   const area = await page.locator('.tl-scroll').boundingBox(), story = area.y + await page.evaluate(() => parseFloat(document.querySelector('.tl-lane0').style.top)) + 38
   const steps = [], wrong = []
@@ -158,16 +315,15 @@ async function zooming() {
     for (let i = 0; i < n; i++) {
       await page.mouse.wheel(0, by)
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
-      const o = await off()
+      const o = await offPainted()
       steps.push(o)
-      // Drawn on whole pixels, so half a pixel off, and twice that when stretched to the limit.
-      if (o.worst > 1.1 || o.missing) wrong.push(`${by} step ${i}: ${JSON.stringify(o)}`)
+      if (o.wrong) wrong.push(`${by} step ${i}: ${JSON.stringify(o)}`)
       if (n === 30 && i === 9) await shot('zoom-1-moving-in')
       if (n === 16 && i === 5) await shot('zoom-2-moving-out')
     }
   }
-  check('zoom: every clip in view is there and stands where it belongs, at every step', !wrong.length, wrong.slice(0, 3).join(' | ') || `${steps.length} steps, worst ${Math.max(...steps.map(x => x.worst)).toFixed(2)} px`)
-  check('zoom: the test really caught stretched clips', steps.filter(x => x.stretched).length > 20, steps.filter(x => x.stretched).length)
+  check('zoom: every storyline clip in view stands where it belongs, at every step', !wrong.length, wrong.slice(0, 3).join(' | ') || `${steps.length} steps, ${steps.reduce((n, x) => n + x.seen, 0)} edges`)
+  check('zoom: the test really caught the painted picture', steps.filter(x => x.moving && x.seen).length > 60, steps.filter(x => x.moving && x.seen).length)
   await page.keyboard.up('Control')
   await page.keyboard.press('Shift+Z')
   await page.waitForTimeout(600)
@@ -182,14 +338,14 @@ async function zooming() {
     const frame = (x - sc.getBoundingClientRect().left + sc.scrollLeft - 12) / s.pxPerFrame
     return ops.placeAll(s.project).find(c => c.lane === 0 && c.at <= frame && frame < c.at + c.clip.duration).clip.id
   }, area.x + area.width * 0.5)
-  const { stretched } = await off()
+  const { moving } = await off()
   await page.mouse.click(area.x + area.width * 0.5, story)
-  check('zoom: a click while it moves takes the clip under the pointer', stretched && (await state(page)).selection[0] === under, `stretched ${stretched}`)
+  check('zoom: a click while it moves takes the clip under the pointer', moving && (await state(page)).selection[0] === under, `moving ${moving}`)
   let filled = []
   for (let i = 0; i < 40 && !(filled.length && filled.every(x => x >= 99)); i++) { await page.waitForTimeout(500); filled = await strips(page) }
   const rest = await off()
   const sharp = await page.evaluate(() => [...document.querySelectorAll('.tl-clip canvas')].every(c => Math.abs(c.width / devicePixelRatio - c.getBoundingClientRect().width) <= 1))
-  check('zoom: at rest nothing is stretched and every strip is sharp and full', !rest.stretched && rest.worst < 0.6 && sharp && filled.every(x => x >= 99), JSON.stringify({ ...rest, sharp, filled: Math.min(...filled) }))
+  check('zoom: at rest the clips themselves are back and every strip is sharp and full', !rest.moving && rest.worst < 0.6 && sharp && filled.every(x => x >= 99), JSON.stringify({ ...rest, sharp, filled: Math.min(...filled) }))
   await shot('zoom-3-rest')
 
   // The clips behind a trim only move along: the same width at every step, or each of them is painted again at each step.
@@ -1257,6 +1413,8 @@ try {
   await run('filmstrip', filmstripRetry)
   await run('looks', looks)
   await run('zooming', zooming)
+  await run('painted', painted)
+  await run('keys', keysWindow)
   await run('phone touch', phoneTouch)
   await run('light copies', lightCopies)
 } finally {

@@ -4,10 +4,12 @@ import { PAD, tickStep } from './math'
 
 export function drawRuler(canvas: HTMLCanvasElement, width: number, height: number, scroll: number, ppf: number, fps: Rational, markers: Marker[]) {
   const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.round(width * dpr)
-  canvas.height = Math.round(height * dpr)
+  const W = Math.round(width * dpr), H = Math.round(height * dpr)
   const g = canvas.getContext('2d')!
-  g.scale(dpr, dpr)
+  // A new size makes a whole new canvas, which is far slower than wiping this one.
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0)
+  g.clearRect(0, 0, width, height)
   g.font = "11px 'Google Sans Flex', system-ui, sans-serif"
   g.textBaseline = 'top'
   const { major, minor } = tickStep(ppf, Math.round(fpsOf(fps)))

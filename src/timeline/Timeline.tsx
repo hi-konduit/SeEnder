@@ -3,6 +3,7 @@
  * it was when the drag began, and writes that edit once on release. So a drag is one undo step and Escape just drops it.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { setKey, stretchClip } from '../core/craft'
 import * as ops from '../core/ops'
 import { valueAt } from '../core/animate'
@@ -20,6 +21,7 @@ import {
   DOWN_H, PAD, SNAP_PX, STORY_H, clampLane, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
   storyIndexFor, trimSnapPoints, xOf, type Layout, canSlip, cutAt, toolDrag, keyDrag, louder, volumeDrag,
 } from './math'
+import { forgetText, paintScene } from './motion'
 import { drawRuler } from './ruler'
 import { useShortcuts, type Commands, type Edge } from './shortcuts'
 import './timeline.css'
@@ -60,17 +62,13 @@ function slide(el: HTMLElement, to: number, way: 'x' | 'y' = 'x') {
 /** The zoom the clips were drawn at, and which part of the film: pixels at that zoom. */
 interface Drawn { ppf: number; lo: number; hi: number }
 const CROWD = 150
-/** How far drawn clips may be stretched or squeezed while the zoom moves. */
-const STRETCH = 2
+/** How long the view must rest before the clips themselves come back. */
+const REST_MS = 120
 
-const drawAt = (ppf: number, from: number, width: number, spare: number): Drawn => ({ ppf, lo: from - spare, hi: from + width + CHUNK + spare })
+const drawAt = (ppf: number, from: number, width: number): Drawn => ({ ppf, lo: from - CHUNK / 2, hi: from + width + CHUNK * 1.5 })
 
 /** Whether what is drawn still serves a view of `from` to `to` in a film that ends at `end`, all in pixels at zoom `ppf`. */
-function holds(d: Drawn, ppf: number, from: number, to: number, end: number) {
-  const scale = ppf / d.ppf
-  const then = (x: number) => PAD + (x - PAD) / scale
-  return scale <= STRETCH && scale >= 1 / STRETCH && then(Math.max(PAD, from)) >= d.lo && then(Math.min(to, end)) <= d.hi
-}
+const holds = (d: Drawn, ppf: number, from: number, to: number, end: number) => d.ppf === ppf && Math.max(PAD, from) >= d.lo && Math.min(to, end) <= d.hi
 
 export function Timeline() {
   const project = useEditor(s => s.project)
@@ -105,28 +103,30 @@ export function Timeline() {
   const contentW = Math.ceil(xOf(duration, ppf) + view.width * 0.6)
   const pendingScroll = useRef<number | null>(null)
 
-  // While the zoom moves, the clips stay as they were drawn and one box around them is stretched: that costs next to nothing,
-  // however many there are. They are drawn again when the zoom rests, when they would look too stretched, or when the view
-  // comes to a part that was not drawn. Pictures and waveforms cost the most and may lag further behind.
-  const [painted, setPainted] = useState(ppf)
-  // On the way out they are painted coarser than needed, so that they last.
-  const sharp = ppf / painted > 6 ? ppf : ppf / painted < 1 / 3 ? ppf / 2 : painted
-  if (sharp !== painted) setPainted(sharp)
+  // While the view zooms or scrolls, one painted picture of the clips in view stands in for them (motion.ts), and the clips
+  // themselves stay as they were, hidden. They are drawn again when the view rests. A drag always shows the real ones.
+  const [stirred, setStirred] = useState(false)
+  const moving = stirred && !preview
   const viewFrom = pendingScroll.current === null ? view.from : Math.floor(pendingScroll.current / CHUNK) * CHUNK
   const [held, setHeld] = useState<Drawn>({ ppf, lo: 0, hi: 0 })
-  const drawn = holds(held, ppf, viewFrom, viewFrom + view.width + CHUNK, xOf(duration, ppf)) && (held.ppf === ppf || painted !== ppf)
-    ? held : drawAt(ppf, viewFrom, view.width, painted === ppf ? CHUNK / 2 : view.width / 2)
+  const drawn = moving || holds(held, ppf, viewFrom, viewFrom + view.width + CHUNK, xOf(duration, ppf)) ? held : drawAt(ppf, viewFrom, view.width)
   if (drawn !== held) setHeld(drawn)
-  const scale = ppf / drawn.ppf
-  useEffect(() => {
-    if (sharp === ppf) return
-    const t = setTimeout(() => setPainted(ppf), 120)
-    return () => clearTimeout(t)
-  }, [ppf, sharp])
+
+  const grades = useMemo(() => new Map(report.clips.map(c => [c.clipId, c])), [report.clips])
+  /** The storyline clip that comes after each one. */
+  const after = useMemo(() => new Map(shown.storyline.map((c, i) => [c.id, shown.storyline[i + 1]?.id])), [shown])
+  /** The edges that light up: a rolled cut does on both of its sides. */
+  const edges = useMemo(() => {
+    const lit = new Map<Id, 'start' | 'end'>()
+    if (!edge) return lit
+    const next = edge.mode === 'roll' ? after.get(edge.id) : undefined
+    if (next) lit.set(next, 'start')
+    return lit.set(edge.id, edge.edge)
+  }, [edge, after])
 
   // Event handlers live longer than a render, so they read the latest values here.
-  const now = useRef({ layout, project, view })
-  now.current = { layout, project, view }
+  const now = useRef({ layout, placed, selection, edges, grades, picked, moving })
+  now.current = { layout, placed, selection, edges, grades, picked, moving }
   const edgeRef = useRef<Edge | null>(null)
   const drag = useRef<{ cancel(): void } | null>(null)
   const hover = useRef<Pointer | null>(null)
@@ -147,15 +147,15 @@ export function Timeline() {
     slide(el, x)
   }, [])
 
-  /** Frame and clip under the pointer, snapped when snapping is on. */
-  const probe = useCallback((e: Pointer) => {
+  /** Frame and clip under the pointer, snapped when snapping is on. Finding what to snap to goes through the whole film: `snaps` false skips it. */
+  const probe = useCallback((e: Pointer, snaps = true) => {
     const sc = scroller.current!
     const rect = sc.getBoundingClientRect()
     const x = e.clientX - rect.left + sc.scrollLeft
     const y = e.clientY - rect.top + sc.scrollTop
     const s = useEditor.getState()
     const raw = Math.max(0, frameAt(x, s.pxPerFrame))
-    const point = s.snapping ? nearestSnap([...ops.snapPoints(s.project), s.playhead], raw, SNAP_PX / s.pxPerFrame) : null
+    const point = snaps && s.snapping ? nearestSnap([...ops.snapPoints(s.project), s.playhead], raw, SNAP_PX / s.pxPerFrame) : null
     return { x, y, raw, frame: point ?? Math.round(raw), inRuler: e.clientY < rect.top }
   }, [])
 
@@ -167,8 +167,8 @@ export function Timeline() {
     // The skimmer steps aside while something is being dragged.
     if (!e || drag.current) { place(skimmerEl.current, null); cut.style.display = 'none'; return }
     const s = useEditor.getState()
-    const { frame, raw, x, y, inRuler } = probe(e)
     const blading = s.tool === 'blade'
+    const { frame, raw, x, y, inRuler } = probe(e, blading)
     place(skimmerEl.current, blading ? null : Math.round(raw))
     const l = now.current.layout
     const under = blading && !inRuler && ops.placeAll(s.project).find(c => {
@@ -180,6 +180,43 @@ export function Timeline() {
     cut.style.top = `${RULER_H + laneTop(l, under.lane) - seat.current.top}px`
     cut.style.height = `${laneHeight(under.lane)}px`
   }, [place, probe])
+
+  const motionEl = useRef<HTMLCanvasElement>(null)
+  const motion = useRef<{ kind: 'zoom' | 'scroll' | null; timer: number; again: number; shows: readonly unknown[] }>({ kind: null, timer: 0, again: 0, shows: [] })
+
+  const paintMotion = useCallback((anew = false) => {
+    const { moving, ...scene } = now.current, m = motion.current, canvas = motionEl.current, sc = scroller.current
+    if (!moving || !canvas || !sc) return
+    const s = useEditor.getState()
+    const { left, top, width } = seat.current
+    const shows = [left, top, width, sc.clientHeight, s.pxPerFrame, scene.placed, scene.selection, scene.edges, scene.grades, scene.picked, window.devicePixelRatio]
+    if (!anew && shows.every((v, i) => v === m.shows[i])) return
+    m.shows = shows
+    paintScene(canvas, {
+      ...scene, project: s.project, ppf: s.pxPerFrame, left, top, width, height: shows[3] as number,
+      ready: m.kind === 'zoom' ? null : () => { m.again ||= requestAnimationFrame(() => { m.again = 0; paintMotion(true) }) },
+    })
+  }, [])
+
+  /** The view stands still, or something needs the clips themselves: they come back at once. */
+  const settle = useCallback(() => {
+    const m = motion.current
+    if (!m.kind) return
+    m.kind = null
+    m.shows = []
+    clearTimeout(m.timer)
+    flushSync(() => setStirred(false))
+  }, [])
+
+  const stir = useCallback((kind: 'zoom' | 'scroll') => {
+    if (drag.current) return
+    const m = motion.current
+    m.kind = kind
+    clearTimeout(m.timer)
+    m.timer = window.setTimeout(settle, REST_MS)
+    setStirred(true)
+  }, [settle])
+  useEffect(() => () => { clearTimeout(motion.current.timer); cancelAnimationFrame(motion.current.again) }, [])
 
   /** What the ruler shows now: it is only drawn again when that changes. */
   const rulerShows = useRef<readonly unknown[]>([])
@@ -198,19 +235,27 @@ export function Timeline() {
     drawHover()
     place(playheadEl.current, s.playhead)
     place(snapEl.current, snapFrame.current)
+    paintMotion()
     const from = Math.floor(left / CHUNK) * CHUNK
     setView(v => (v.from === from && v.width === width && v.height === height ? v : { from, width, height }))
-  }, [place, drawHover])
+  }, [place, drawHover, paintMotion])
+
+  /** A turned page has put its place in `seat` already; the clips are drawn there at once. */
+  const onScroll = useCallback(() => {
+    const sc = scroller.current!
+    if (sc.scrollLeft !== seat.current.left || sc.scrollTop !== seat.current.top) stir('scroll')
+    sync()
+  }, [stir, sync])
 
   useLayoutEffect(() => {
     if (pendingScroll.current !== null) { scroller.current!.scrollLeft = pendingScroll.current; pendingScroll.current = null }
     sync()
-  }, [ppf, project, preview, view.width, view.height, tool, sync])
+  }, [ppf, project, preview, view.width, view.height, tool, moving, selection, grades, picked, edges, sync])
 
   useEffect(() => {
     const observer = new ResizeObserver(sync)
     // The ruler is a drawing: it needs a new one when its letters have arrived.
-    void document.fonts?.load("11px 'Google Sans Flex'").then(() => { rulerShows.current = []; sync() }, () => {})
+    void document.fonts?.load("11px 'Google Sans Flex'").then(() => { rulerShows.current = []; forgetText(); sync() }, () => {})
     observer.observe(scroller.current!)
     return () => observer.disconnect()
   }, [sync])
@@ -245,10 +290,11 @@ export function Timeline() {
     const head = xOf(s.playhead, s.pxPerFrame) - sc.scrollLeft
     const at = anchor ?? (head >= 0 && head <= sc.clientWidth ? head : sc.clientWidth / 2)
     const frame = frameAt(sc.scrollLeft + at, s.pxPerFrame)
+    if (next !== s.pxPerFrame) stir('zoom')
     s.setZoom(next)
     const set = useEditor.getState().pxPerFrame
     if (set !== s.pxPerFrame) pendingScroll.current = Math.max(0, xOf(frame, set) - at)
-  }, [fitZoom])
+  }, [fitZoom, stir])
 
   const fit = useCallback(() => {
     const sc = scroller.current!
@@ -263,10 +309,11 @@ export function Timeline() {
 
   /** The speed menu under the selected clip. */
   const speedMenu = useCallback(() => {
+    settle()
     const id = useEditor.getState().selection[0]
     const r = (scroller.current!.querySelector(`[data-id="${id}"]`) ?? scroller.current!).getBoundingClientRect()
     useControls.setState({ menu: { kind: 'speed', x: Math.max(8, r.left), y: r.top } })
-  }, [])
+  }, [settle])
 
   const commands = useMemo<Commands>(() => ({
     speedMenu,
@@ -374,6 +421,13 @@ export function Timeline() {
     track(e, scrub, () => {}, () => useEditor.getState().seek(s.playhead))
   }
 
+  /** What the pointer is on. While the view moves the clips are hidden, so they come back first. */
+  const under = (e: React.MouseEvent): HTMLElement => {
+    if (!motion.current.kind) return e.target as HTMLElement
+    settle()
+    return document.elementFromPoint(e.clientX, e.clientY) as HTMLElement
+  }
+
   const onPointerDown = (e: React.PointerEvent) => {
     const sc = scroller.current!
     const rect = sc.getBoundingClientRect()
@@ -383,7 +437,7 @@ export function Timeline() {
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     const s = useEditor.getState()
     const at = probe(e)
-    const target = e.target as HTMLElement
+    const target = under(e)
     const id = target.closest<HTMLElement>('[data-id]')?.dataset.id
     const additive = e.shiftKey || e.metaKey || e.ctrlKey
     const found = id ? ops.findPlaced(s.project, id) : undefined
@@ -418,7 +472,7 @@ export function Timeline() {
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
     drag.current?.cancel()
-    const target = e.target as HTMLElement
+    const target = under(e)
     const id = target.closest<HTMLElement>('[data-id]')?.dataset.id
     const s = useEditor.getState()
     const found = id ? ops.findPlaced(s.project, id) : undefined
@@ -751,14 +805,10 @@ export function Timeline() {
 
   // ---------------------------------------------------------------- picture
 
-  const grades = useMemo(() => new Map(report.clips.map(c => [c.clipId, c])), [report.clips])
-  /** The storyline clip that comes after each one. */
-  const after = useMemo(() => new Map(shown.storyline.map((c, i) => [c.id, shown.storyline[i + 1]?.id])), [shown])
-
   /** With this many clips in view each is a few pixels wide: they jump to their new place, because sliding them all is slow. */
   const crowded = useMemo(() => placed.filter(c => xOf(c.at + c.clip.duration, drawn.ppf) >= drawn.lo && xOf(c.at, drawn.ppf) <= drawn.hi).length > CROWD, [placed, drawn])
 
-  /** Everything in the stretched box, in pixels at the zoom it was drawn at. */
+  /** Everything in the box, in pixels at the zoom it was drawn at. */
   const clips = useMemo(() => {
     const { ppf, lo, hi } = drawn
     const chosen = new Set(selection)
@@ -787,13 +837,11 @@ export function Timeline() {
               // In a trim the clips behind it only move along: a width that flickers by a pixel would paint each of them again.
               const w = Math.max(1, preview?.trim && !crowded ? Math.round(c.clip.duration * ppf) : Math.round(xOf(c.at + c.clip.duration, ppf)) - x)
               const from = Math.max(0, Math.floor(lo - x))
-              const k = sharp / ppf
-              const paintFrom = Math.max(0, Math.floor((lo - x) * k))
               const g = grades.get(c.clip.id)
               const trimmed = preview?.trim?.id === c.clip.id ? preview.trim : null
               const next = after.get(c.clip.id)
-              // A rolled cut lights up on both of its sides, a slipped clip on both of its edges.
-              const chosenEdge = edge?.id === c.clip.id ? edge.edge : edge?.mode === 'roll' && after.get(edge.id) === c.clip.id ? 'start' : null
+              const chosenEdge = edges.get(c.clip.id) ?? null
+              // A slipped clip has both of its edges at the limit.
               const limit = trimmed?.limit ? trimmed.mode === 'slip' ? 'both' : trimmed.edge
                 : preview?.trim?.mode === 'roll' && preview.trim.limit && next !== c.clip.id && chosenEdge === 'start' ? 'start' : null
               const pick = picked?.id === c.clip.id ? picked : null
@@ -802,7 +850,6 @@ export function Timeline() {
                   project={c.clip.kind === 'compound' ? shown : undefined}
                   fps={shown.settings.fps} lane={c.lane} x={x} y={laneTop(layout, c.lane)} w={w} h={laneHeight(c.lane)} ppf={ppf}
                   from={from} span={Math.max(0, Math.ceil(Math.min(w, hi - x)) - from)}
-                  paintPpf={sharp} paintFrom={paintFrom} paintSpan={Math.max(0, Math.ceil(Math.min(c.clip.duration * sharp, (hi - x) * k)) - paintFrom)}
                   selected={chosen.has(c.clip.id)} dragged={!!preview?.ids.includes(c.clip.id)}
                   edge={chosenEdge} limit={limit} slips={trimming && canSlip(shown, c.clip)}
                   rollStart={trimming && !!cutAt(shown, c.clip.id, 'start')} rollEnd={trimming && !!cutAt(shown, c.clip.id, 'end')}
@@ -818,7 +865,7 @@ export function Timeline() {
             ))}
       </>
     )
-  }, [placed, shown, after, layout, drawn, sharp, crowded, preview, tool, edge, picked, selection, grades])
+  }, [placed, shown, after, layout, drawn, crowded, preview, tool, edges, picked, selection, grades])
 
   return (
     <section className={`timeline tool-${tool}${preview ? ' previewing' : ''}${preview && !preview.trim && !crowded ? ' sliding' : ''}${preview?.trim ? ' trimming' : ''}`}>
@@ -828,16 +875,17 @@ export function Timeline() {
           onPointerDown={startSeek}
           onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
           onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }} />
-        <div className="tl-scroll" ref={scroller} onScroll={sync} onPointerDown={onPointerDown} onContextMenu={onContextMenu}
+        <div className="tl-scroll" ref={scroller} onScroll={onScroll} onPointerDown={onPointerDown} onContextMenu={onContextMenu}
           onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
           onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }}>
           <div className="tl-content" style={{ width: contentW, height: layout.height }}>
             <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
-            <div className="tl-drawn" style={scale === 1 ? undefined : { transform: `scaleX(${scale})`, willChange: 'transform' }}>{clips}</div>
+            <div className="tl-drawn" style={moving ? { contentVisibility: 'hidden' } : undefined}>{clips}</div>
             {box && <div className="tl-box" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
             {!shown.storyline.length && <div className="tl-empty" style={{ top: layout.storyTop, height: STORY_H, width: view.width - PAD * 2 }}>Drag media here</div>}
           </div>
         </div>
+        <canvas ref={motionEl} className="tl-motion" data-testid="motion" hidden={!moving} style={{ top: RULER_H, width: view.width, height: view.height }} />
         <div className="tl-overlay">
           <div ref={skimmerEl} className="tl-skimmer" data-testid="skimmer" />
           <div ref={playheadEl} className="tl-playhead" data-testid="playhead" />

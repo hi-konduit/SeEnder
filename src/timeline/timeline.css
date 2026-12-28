@@ -16,8 +16,10 @@
 .tl-ruler { flex: none; width: 100%; display: block; background: #191a1b; cursor: default; }
 .tl-scroll { flex: 1; min-height: 0; overflow: auto; }
 .tl-content { position: relative; overflow: hidden; }
-/* Stretched while the zoom moves, from frame 0, which stands 12 px in. */
-.tl-drawn { position: absolute; inset: 0; transform-origin: 12px 0; }
+.tl-drawn { position: absolute; inset: 0; }
+/* Stands in for the clips while the view moves. The pointer reaches through it. */
+.tl-motion { position: absolute; left: 0; display: block; pointer-events: none; }
+.tl-motion[hidden] { display: none; }
 .tl-lane0 { position: absolute; left: 0; right: 0; background: #1a1b1c; }
 .tl-empty { position: absolute; left: 12px; display: grid; place-items: center; color: var(--dim); border: 1.5px dashed var(--edge); border-radius: 12px; }
 
