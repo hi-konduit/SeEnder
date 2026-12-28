@@ -5,7 +5,7 @@
  * The system's file windows cannot be driven, so the test answers for them.
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { start } from './driver.mjs'
 
@@ -194,6 +194,21 @@ try {
   const sorted = [...steps].sort((a, b) => a - b), middle = sorted[sorted.length >> 1]
   check('a slow zoom is smooth', steps.length > 40 && sorted[0] > 0.5 * middle && sorted.at(-1) < 1.6 * middle,
     `${steps.length} steps, change ${sorted[0].toFixed(2)} to ${sorted.at(-1).toFixed(2)}, middle ${middle.toFixed(2)}`)
+
+  // Flat colours from a real file come out as they went in. WebKit's own way is up to 5 too dark in green.
+  const patches = [[255, 255, 255], [128, 128, 128], [40, 200, 60], [220, 40, 40], [40, 60, 220], [225, 172, 140], [30, 80, 50], [0, 0, 0]]
+  const flat = path.join(out, 'patches.mp4')
+  execFileSync('ffmpeg', ['-v', 'error', '-y', ...patches.flatMap(c => ['-f', 'lavfi', '-i', `color=0x${c.map(v => v.toString(16).padStart(2, '0')).join('')}:size=80x160:rate=30:duration=0.5,format=gbrp`]),
+    '-filter_complex', `hstack=inputs=${patches.length},scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd,format=yuv420p`, '-c:v', 'libx264', '-crf', '4', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', flat])
+  const shown = await app.run(`
+    const { Input, BlobSource, ALL_FORMATS } = await import('/node_modules/.vite/deps/mediabunny.js'), { VideoReader } = await import('/src/media/reader.ts')
+    const input = new Input({ source: new BlobSource(new Blob([Uint8Array.from(atob(args[0]), c => c.charCodeAt(0))])), formats: ALL_FORMATS })
+    const reader = new VideoReader(await input.getPrimaryVideoTrack()), g = new OffscreenCanvas(640, 160).getContext('2d')
+    ;(await reader.frameAt(0.2)).draw(g, 0, 0)
+    reader.dispose()
+    return Array.from({ length: 8 }, (_, i) => [...g.getImageData(i * 80 + 40, 80, 1, 1).data].slice(0, 3))`, readFileSync(flat).toString('base64'))
+  const worst = Math.max(...shown.flatMap((c, i) => c.map((v, k) => Math.abs(v - patches[i][k]))))
+  check('flat colours come out as they went in', worst <= 2, `at most ${worst} of 255 apart`)
 
   // The graphics card and the plain processor way colour a picture alike.
   const colour = await app.run(`

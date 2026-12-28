@@ -3,6 +3,7 @@
  * anything else (a seek, backwards) starts again at the key frame before.
  */
 import { VideoSampleSink, type InputVideoTrack, type VideoSample } from 'mediabunny'
+import { exactFrame } from './exactFrame'
 
 /** Further ahead than this it is quicker to seek than to decode up to it. */
 const RUN_ON = 1
@@ -17,6 +18,8 @@ export class VideoReader {
   /** A short run of frames behind where it was, oldest first. */
   private behind: VideoSample[] = []
   private busy: Promise<unknown> = Promise.resolve()
+  /** The last frame handed out, in better colours, where the browser's own are off. */
+  private exact: { of: VideoSample; frame: VideoSample | null } | null = null
 
   constructor(track: InputVideoTrack) {
     this.sink = new VideoSampleSink(track)
@@ -24,9 +27,19 @@ export class VideoReader {
 
   /** The frame shown at this time of the file. It belongs to the reader and stays good until the next call. */
   frameAt(time: number): Promise<VideoSample | null> {
-    const result = this.busy.then(() => this.read(time))
+    const result = this.busy.then(() => this.read(time)).then(sample => this.better(sample))
     this.busy = result.catch(() => {})
     return result
+  }
+
+  private async better(sample: VideoSample | null) {
+    if (!sample) return null
+    if (this.exact?.of !== sample) {
+      const frame = await exactFrame(sample)
+      this.exact?.frame?.close()
+      this.exact = { of: sample, frame }
+    }
+    return this.exact.frame ?? sample
   }
 
   private async pull() {
@@ -85,6 +98,6 @@ export class VideoReader {
   }
 
   dispose() {
-    this.busy = this.busy.then(() => this.stop()).catch(() => {})
+    this.busy = this.busy.then(() => this.stop()).catch(() => {}).then(() => { this.exact?.frame?.close(); this.exact = null })
   }
 }

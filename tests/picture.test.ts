@@ -4,6 +4,7 @@ import type { ExportOptions } from '../src/core/contracts'
 import { groupClips, holdFrame, setKeys, setSpeed, speedRamp } from '../src/core/craft'
 import * as ops from '../src/core/ops'
 import type { Asset, ColorGrade, Project } from '../src/core/types'
+import { toRgb } from '../src/media/exactFrame'
 import { layersAt } from '../src/media/layers'
 import { renderPlan } from '../src/platform/render-plan'
 
@@ -194,5 +195,25 @@ describe('colour', () => {
     expect(() => parseCube('LUT_3D_SIZE 2\n0 0 0', 'a.cube')).toThrow('has 1 colours, but size 2 needs 8')
     expect(() => parseCube('LUT_3D_SIZE 2\n0 0', 'a.cube')).toThrow('line 2 is not three numbers')
     expect(() => parseCube('<html>', 'a.cube')).toThrow('a.cube')
+  })
+})
+
+describe('video colours to RGB', () => {
+  /** What a file stores for a colour, by the standard's own sums, and back through the matrix. */
+  const round = (matrix: string, r: number, b: number, full: boolean, rgb: number[]) => {
+    const m = toRgb(matrix, full)!, y = r * rgb[0] + (1 - r - b) * rgb[1] + b * rgb[2]
+    const u = (rgb[2] - y) / (2 * (1 - b)), v = (rgb[0] - y) / (2 * (1 - r))
+    const stored = full ? [y, u + 128 / 255, v + 128 / 255] : [(16 + 219 * y) / 255, (128 + 224 * u) / 255, (128 + 224 * v) / 255]
+    return [0, 1, 2].map(c => m[c] * stored[0] + m[4 + c] * stored[1] + m[8 + c] * stored[2] + m[12 + c])
+  }
+  it('gives every colour back, in both ranges', () => {
+    for (const [matrix, r, b] of [['bt709', 0.2126, 0.0722], ['smpte170m', 0.299, 0.114], ['bt470bg', 0.299, 0.114]] as const)
+      for (const full of [false, true])
+        for (const rgb of [[0, 0, 0], [1, 1, 1], [0.5, 0.5, 0.5], [0, 1, 0], [0.2, 0.8, 0.3], [1, 0, 0], [0, 0, 1]])
+          round(matrix, r, b, full, rgb).forEach((x, i) => expect(x).toBeCloseTo(rgb[i], 5))
+  })
+  it('leaves HDR to the browser', () => {
+    expect(toRgb('bt2020-ncl', false)).toBeNull()
+    expect(toRgb(null, false)).toBeNull()
   })
 })

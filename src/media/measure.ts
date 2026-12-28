@@ -2,6 +2,7 @@
 import { AudioSampleSink, VideoSampleSink, type AudioSample } from 'mediabunny'
 import type { AssetAnalysis, Peaks } from '../core/contracts'
 import type { Asset, Id } from '../core/types'
+import { exactFrame } from './exactFrame'
 import { database } from './idb'
 import { queue } from './queue'
 import { image, source, type Source } from './source'
@@ -174,7 +175,9 @@ async function makeThumbnail(a: Asset, seconds: number, height: number) {
     const sink = new VideoSampleSink(s.video)
     const sample = (await sink.getSample(s.origin + seconds)) ?? (await sink.getSample(await s.video.getFirstTimestamp()))
     if (!sample) return null
-    sample.draw(ctx, 0, 0, width, height)
+    const exact = await exactFrame(sample)
+    ;(exact ?? sample).draw(ctx, 0, 0, width, height)
+    exact?.close()
     sample.close()
   }
   return canvas.transferToImageBitmap()
