@@ -48,7 +48,7 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
   // A sliver among hundreds: only its colour. Its edges can still be dragged, they are found by where the pointer is.
   const bare = narrow && p.crowded
   const cls = ['tl-clip', `tl-${kind}`, p.selected && 'sel', p.dragged && 'dragged', !clip.enabled && 'off',
-    p.rollStart && 'roll-start', p.rollEnd && 'roll-end', p.slips && 'slips', p.edge && `edge-${p.edge}`, p.limit && `limit-${p.limit}`, narrow && 'narrow'].filter(Boolean).join(' ')
+    p.rollStart && 'roll-start', p.rollEnd && 'roll-end', p.slips && 'slips', p.edge && `edge-${p.edge}`, p.limit && `limit-${p.limit}`, narrow && 'narrow', bare && !bar && 'bare'].filter(Boolean).join(' ')
   return (
     <div className={cls} data-id={clip.id} style={{ ...at(p.x, p.y, narrow || p.crowded), width: w, height: h }}>
       {bar > 0 && <SpeedBar clip={clip} w={w} ppf={p.ppf} />}
@@ -77,7 +77,7 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
         </>
       )}
       {p.grade && p.grade !== 'ok' && w >= 18 && <span className={`tl-badge ${p.grade}`} title={p.reasons}>{GRADE_MARK[p.grade]}</span>}
-      {p.selected && clip.kind !== 'gap' && (
+      {p.selected && clip.kind !== 'gap' && !bare && (
         <KeyLayer clip={clip} ppf={p.ppf} from={p.from} span={p.span} filmBottom={filmH > 0 ? top + filmH : 0}
           waveTop={top + filmH} waveH={waveH} pickedAt={p.pickedAt} pickedVolume={p.pickedVolume} />
       )}

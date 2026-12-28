@@ -220,14 +220,28 @@ export function gradeProject(p: Project, analyses: Record<Id, AssetAnalysis>): R
   }
   const soundAlone = ({ clip, lane }: PlacedClip) =>
     lane < 0 || clip.use === 'audio' || (clip.assetId !== undefined && p.assets[clip.assetId]?.kind === 'audio')
+  // Sorted once for the whole film: sorting it again for every sound made long films slow to grade.
+  const audible = loud.filter(v => v > T.jumpFloorDb).sort()
+  /** The level that nine tenths of the film outside samples a to b stay under. */
+  const restLevel = (a: number, b: number) => {
+    const own = loud.slice(a, b).filter(v => v > T.jumpFloorDb).sort()
+    const count = audible.length - own.length
+    let above = count - 1 - Math.floor(count * 0.9)
+    for (let i = audible.length - 1, j = own.length - 1; i >= 0; i--) {
+      if (j >= 0 && own[j] === audible[i]) j--
+      else if (above-- === 0) return audible[i]
+    }
+    return NaN
+  }
   for (const { placed, a, b } of spans) {
     const { clip } = placed
     if (clip.kind !== 'media' || !clip.enabled || clip.use === 'video') continue
     if (soundAlone(placed)) {
       // A voice or an effect is meant to come in over what is there. It only hurts when it is far louder than the rest.
-      const rest = [...loud.subarray(0, a), ...loud.subarray(b)].filter(v => v > T.jumpFloorDb).sort((x, y) => x - y)
-      const level = mean(a, b), d = level - rest[Math.floor(rest.length * 0.9)]
-      if (level >= T.tooLoudDb && d >= T.jumpDb) jump.fill(d, a, Math.min(n, a + ticks(1)))
+      const level = mean(a, b)
+      if (!(level >= T.tooLoudDb)) continue
+      const d = level - restLevel(a, b)
+      if (d >= T.jumpDb) jump.fill(d, a, Math.min(n, a + ticks(1)))
       continue
     }
     if (!a) continue

@@ -3,7 +3,7 @@
  *   node tests/e2e/perf.mjs [name]
  * The film: 50 clips on 6 tracks (storyline, two above, three below) with pictures and waveforms.
  * SEENDER_CLIPS  another number of clips (default 50).   SEENDER_SLOW  slow the processor this many times (default 4, about a school laptop).
- * SEENDER_ONLY   comma-separated parts (skim, scrub, zoom, settle, scroll, trim, drag, box, split, play, memory).
+ * SEENDER_ONLY   comma-separated parts (skim, scrub, zoom, settle, scroll, trim, drag, box (also its release), split, play, memory).
  * SEENDER_ROUNDS how often the memory part repeats its work (default 8).
  * SEENDER_PERF   folder for <name>.json and <name>.png (default: a temporary one).
  * SEENDER_PROFILE=1  also list the functions that took the most time in each part.
@@ -192,6 +192,10 @@ try {
     }
   })
   await part('split undo', 40, async () => { for (let i = 0; i < 40; i++) { await page.keyboard.press('Control+z'); await wait(20) } })
+  // The clips are chosen when the box is let go: ten times all of them, ten times a few.
+  const letGo = async to => { await page.mouse.move(area.x + area.width - 30, area.y + 4); await page.mouse.down(); await page.mouse.move(to, area.y + area.height - 30, { steps: 3 }); await page.mouse.up(); await wait(150) }
+  await part('box release', 20, async () => { for (let i = 0; i < 10; i++) { await letGo(area.x + 20); await letGo(area.x + area.width - 80) } })
+  await page.evaluate(() => window.editor.getState().select([]))
   await page.keyboard.press('Home')
   await part('play', 5, async () => { await page.keyboard.press('Space'); await wait(5000); await page.keyboard.press('Space') })
 

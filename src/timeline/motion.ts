@@ -39,7 +39,7 @@ let colours: Record<string, string> | null = null
 function theme() {
   if (colours) return colours
   const css = getComputedStyle(document.documentElement)
-  return (colours = Object.fromEntries(['bg', 'clip-video', 'clip-audio', 'clip-title', 'clip-gap', 'on-video', 'on-audio', 'on-title', 'dim', 'select', 'brilliant', 'good', 'slow', 'blunder']
+  return (colours = Object.fromEntries(['bg', 'clip-video', 'clip-audio', 'clip-title', 'clip-gap', 'on-video', 'on-audio', 'on-title', 'dim', 'select', 'accent', 'brilliant', 'good', 'slow', 'blunder']
     .map(n => [n, css.getPropertyValue(`--${n}`).trim()])))
 }
 
@@ -88,6 +88,33 @@ function corners(g: G, x: number, w: number, h: number, under: string) {
     g.closePath()
   }
   g.fill()
+}
+
+export interface Box { x: number; y: number; w: number; h: number }
+
+/** The box someone drags over the clips, and an edge around each clip it touches, as a chosen clip has. */
+export function paintBox(canvas: HTMLCanvasElement, s: Pick<Scene, 'layout' | 'ppf' | 'left' | 'top' | 'width' | 'height'>, box: Box, hit: PlacedClip[]) {
+  const dpr = window.devicePixelRatio || 1
+  const W = Math.round(s.width * dpr), H = Math.round(s.height * dpr)
+  const g = canvas.getContext('2d')!, c = theme()
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
+  g.setTransform(1, 0, 0, 1, 0, 0)
+  g.clearRect(0, 0, W, H)
+  g.setTransform(dpr, 0, 0, dpr, -s.left * dpr, -s.top * dpr)
+  g.strokeStyle = c.select
+  g.lineWidth = 2
+  for (const p of hit) {
+    const x = Math.round(xOf(p.at, s.ppf)), w = Math.max(1, Math.round(xOf(p.at + p.clip.duration, s.ppf)) - x)
+    if (x > s.left + s.width || x + w < s.left) continue
+    rounded(g, x + 1, laneTop(s.layout, p.lane) + 1, Math.max(0, w - 2), laneHeight(p.lane) - 2, w < NARROW ? 0 : 7)
+    g.stroke()
+  }
+  rounded(g, box.x + 0.5, box.y + 0.5, Math.max(0, box.w - 1), Math.max(0, box.h - 1), 4)
+  g.fillStyle = 'rgb(168 199 250 / 0.12)'
+  g.fill()
+  g.strokeStyle = c.accent
+  g.lineWidth = 1
+  g.stroke()
 }
 
 export function paintScene(canvas: HTMLCanvasElement, s: Scene) {

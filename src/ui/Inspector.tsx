@@ -23,8 +23,8 @@ export function Inspector() {
   const selection = useEditor(s => s.selection)
   const drawer = useUi(s => s.drawer)
   const hidden = useUi(s => s.inspectorHidden)
-  const all = placeAll(project)
-  const clips = selection.map(id => all.find(c => c.clip.id === id)).filter((c): c is PlacedClip => !!c)
+  const all = new Map(placeAll(project).map(c => [c.clip.id, c]))
+  const clips = selection.map(id => all.get(id)).filter((c): c is PlacedClip => !!c)
   return (
     <section className={`inspector ${drawer === 'inspector' ? 'drawer-open' : ''} ${hidden ? 'closed' : ''}`} aria-label="Inspector">
       <div className="panel-head">

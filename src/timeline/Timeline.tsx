@@ -9,7 +9,7 @@ import * as ops from '../core/ops'
 import { valueAt } from '../core/animate'
 import { useEditor } from '../core/store'
 import { fpsOf, timecode } from '../core/time'
-import type { Id, Project } from '../core/types'
+import type { Id, PlacedClip, Project } from '../core/types'
 import { Presence } from '../collab/Presence'
 import { useRetention } from '../retention'
 import { clipRate, localAt, MAX_DB, MIN_DB, speedLabel, VIDEO_PROPS } from '../ui/controls'
@@ -21,7 +21,7 @@ import {
   DOWN_H, PAD, SNAP_PX, STORY_H, clampLane, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
   storyIndexFor, trimSnapPoints, xOf, type Layout, canSlip, cutAt, toolDrag, keyDrag, louder, volumeDrag,
 } from './math'
-import { forgetText, paintScene } from './motion'
+import { forgetText, paintBox, paintScene } from './motion'
 import { drawRuler } from './ruler'
 import { useShortcuts, type Commands, type Edge } from './shortcuts'
 import './timeline.css'
@@ -90,7 +90,6 @@ export function Timeline() {
 
   const [view, setView] = useState({ width: 800, height: 260, from: 0 })
   const [preview, setPreviewState] = useState<Preview | null>(null)
-  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const [edge, setEdgeState] = useState<Edge | null>(null)
   const [notice, setNotice] = useState('')
   const [ghost, setGhost] = useState<{ name: string; w: number; h: number } | null>(null)
@@ -182,6 +181,9 @@ export function Timeline() {
   }, [place, probe])
 
   const motionEl = useRef<HTMLCanvasElement>(null)
+  const boxEl = useRef<HTMLCanvasElement>(null)
+  /** Paints the box being dragged at the next frame; nothing to paint without one. */
+  const boxPainter = useRef<{ frame: number; paint: (() => void) | null }>({ frame: 0, paint: null })
   const motion = useRef<{ kind: 'zoom' | 'scroll' | null; timer: number; again: number; shows: readonly unknown[] }>({ kind: null, timer: 0, again: 0, shows: [] })
 
   const paintMotion = useCallback((anew = false) => {
@@ -244,6 +246,7 @@ export function Timeline() {
   const onScroll = useCallback(() => {
     const sc = scroller.current!
     if (sc.scrollLeft !== seat.current.left || sc.scrollTop !== seat.current.top) stir('scroll')
+    boxPainter.current.paint?.()
     sync()
   }, [stir, sync])
 
@@ -375,7 +378,7 @@ export function Timeline() {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', abort)
       window.removeEventListener('keydown', onKey, true)
-      setPreviewState(null); setBox(null); setGhost(null)
+      setPreviewState(null); setGhost(null)
       if (tipEl.current) tipEl.current.style.display = 'none'
     }
     const onUp = () => { end(); up(dragged) }
@@ -594,25 +597,47 @@ export function Timeline() {
   const startBox = (e: React.PointerEvent, at: ReturnType<typeof probe>, additive: boolean) => {
     const before = useEditor.getState().selection
     setEdge(null)
+    let last: Pointer = e
+    let hit: PlacedClip[] = []
+    /** The clips between where the drag began and where the pointer is now. */
+    const reach = () => {
+      const to = probe(last, false)
+      const x = Math.min(at.x, to.x), y = Math.min(at.y, to.y), w = Math.abs(to.x - at.x), h = Math.abs(to.y - at.y)
+      const { layout: l, placed } = now.current, { pxPerFrame } = useEditor.getState()
+      hit = placed.filter(c => {
+        const top = laneTop(l, c.lane)
+        return xOf(c.at, pxPerFrame) < x + w && xOf(c.at + c.clip.duration, pxPerFrame) > x && top < y + h && top + laneHeight(c.lane) > y
+      })
+      return { x, y, w, h }
+    }
+    const canvas = boxEl.current!, painter = boxPainter.current
+    const close = () => { cancelAnimationFrame(painter.frame); boxPainter.current = { frame: 0, paint: null }; canvas.hidden = true }
+    // Choosing hundreds of clips anew for each move is slow. So one painted picture shows them, and they are chosen once, at the end.
+    painter.paint = () => {
+      painter.frame ||= requestAnimationFrame(() => {
+        painter.frame = 0
+        const sc = scroller.current!, box = reach()
+        paintBox(canvas, { layout: now.current.layout, ppf: useEditor.getState().pxPerFrame, left: sc.scrollLeft, top: sc.scrollTop, width: sc.clientWidth, height: sc.clientHeight }, box, hit)
+        canvas.hidden = false
+        if (!additive && useEditor.getState().selection.length) useEditor.getState().select([])
+      })
+    }
     track(e, (p, dragged) => {
       if (!dragged) return
-      const to = probe(p)
-      const x = Math.min(at.x, to.x), y = Math.min(at.y, to.y), w = Math.abs(to.x - at.x), h = Math.abs(to.y - at.y)
-      setBox({ x, y, w, h })
-      const s = useEditor.getState()
-      const l = now.current.layout
-      const hit = ops.placeAll(s.project).filter(c => {
-        const top = laneTop(l, c.lane)
-        return xOf(c.at, s.pxPerFrame) < x + w && xOf(c.at + c.clip.duration, s.pxPerFrame) > x && top < y + h && top + laneHeight(c.lane) > y
-      }).map(c => c.clip.id)
-      s.select(additive ? [...new Set([...before, ...hit])] : hit)
+      last = p
+      painter.paint!()
     }, dragged => {
-      if (dragged) return
+      close()
       const s = useEditor.getState()
+      if (dragged) {
+        reach()
+        const ids = hit.map(c => c.clip.id)
+        return s.select(additive ? [...new Set([...before, ...ids])] : ids)
+      }
       if (!additive) s.select([])
       // A film that is playing plays on from here.
       s.seek(at.frame)
-    }, () => useEditor.getState().select(before))
+    }, () => { close(); useEditor.getState().select(before) })
   }
 
   const startMove = (e: React.PointerEvent, at: ReturnType<typeof probe>, id: Id, additive: boolean) => {
@@ -816,6 +841,11 @@ export function Timeline() {
     const seen = placed.filter(c => xOf(c.at + c.clip.duration, ppf) >= lo && xOf(c.at, ppf) <= hi)
       // A fixed order keeps the DOM still while clips slide past each other, so the slide can be animated.
       .sort((a, b) => (a.clip.id < b.clip.id ? -1 : 1))
+    // What ties a connected clip to the storyline. Among hundreds they are one drawing: an element each is slow.
+    const links = seen.filter(c => c.lane !== 0).map(({ clip, lane, at }) => {
+      const y = lane > 0 ? laneTop(layout, lane) + laneHeight(lane) : layout.storyTop + STORY_H
+      return { id: clip.id, sound: clip.use === 'audio' || lane < 0, x: Math.round(xOf(at, ppf)) + 1, y, h: Math.max(0, (lane > 0 ? layout.storyTop : laneTop(layout, lane)) - y) }
+    })
     let cut = 0
     const transitions = shown.storyline.flatMap(item => {
       cut += item.duration
@@ -825,12 +855,13 @@ export function Timeline() {
     })
     return (
       <>
-            {seen.map(c => c.lane !== 0 && (
-              <div key={`line-${c.clip.id}`} className={`tl-link${c.clip.use === 'audio' || c.lane < 0 ? ' sound' : ''}`} style={{
-                ...at(Math.round(xOf(c.at, ppf)) + 1, c.lane > 0 ? laneTop(layout, c.lane) + laneHeight(c.lane) : layout.storyTop + STORY_H, crowded),
-                height: Math.max(0, c.lane > 0 ? layout.storyTop - laneTop(layout, c.lane) - laneHeight(c.lane) : laneTop(layout, c.lane) - layout.storyTop - STORY_H),
-              }} />
-            ))}
+            {crowded ? (
+              <svg className="tl-links" aria-hidden>
+                {[false, true].map(sound => (
+                  <path key={String(sound)} className={sound ? 'sound' : undefined} d={links.filter(l => l.sound === sound).map(l => `M${l.x} ${l.y}h2v${l.h}h-2z`).join('')} />
+                ))}
+              </svg>
+            ) : links.map(l => <div key={`line-${l.id}`} className={`tl-link${l.sound ? ' sound' : ''}`} style={{ ...at(l.x, l.y, false), height: l.h }} />)}
             {seen.map(c => {
               // Whole pixels: sharp edges. Between two pixels an edge is a blur, which the browser sometimes kept when the clip was sharp again.
               const x = Math.round(xOf(c.at, ppf))
@@ -881,11 +912,11 @@ export function Timeline() {
           <div className="tl-content" style={{ width: contentW, height: layout.height }}>
             <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
             <div className="tl-drawn" style={moving ? { contentVisibility: 'hidden' } : undefined}>{clips}</div>
-            {box && <div className="tl-box" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
             {!shown.storyline.length && <div className="tl-empty" style={{ top: layout.storyTop, height: STORY_H, width: view.width - PAD * 2 }}>Drag media here</div>}
           </div>
         </div>
         <canvas ref={motionEl} className="tl-motion" data-testid="motion" hidden={!moving} style={{ top: RULER_H, width: view.width, height: view.height }} />
+        <canvas ref={boxEl} className="tl-box" data-testid="box" hidden style={{ top: RULER_H, width: view.width, height: view.height }} />
         <div className="tl-overlay">
           <div ref={skimmerEl} className="tl-skimmer" data-testid="skimmer" />
           <div ref={playheadEl} className="tl-playhead" data-testid="playhead" />

@@ -3,7 +3,7 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
- * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, painted, keys, phone touch, light copies).
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, phone touch, light copies).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
 import { execFileSync } from 'node:child_process'
@@ -405,6 +405,86 @@ async function zooming() {
   const after = await state(page), index = after.clips.findIndex(c => c.id === who.id)
   check('long film: a dragged storyline clip lands before the clip under the pointer', live.previewing && !live.sliding && after.clips[index + 1].id === target.id && after.total === before.total, `100 to ${index}, ${JSON.stringify(live)}`)
   check('zoom: no errors on the page', !problems.length, problems.join(' | '))
+  await context.close()
+}
+
+/** A box dragged over the clips: a painted picture shows what it touches, and letting go chooses exactly that. */
+async function boxed() {
+  const { context, page, problems } = await openPage(1440, 900)
+  await importMedia(page, media)
+  const twoFrames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  /** How much of each clip's edge has the colour of a chosen clip in the painted picture, in percent; and whether it shows. */
+  const painted = () => page.evaluate(() => {
+    const c = document.querySelector('.tl-box'), r = c.getBoundingClientRect()
+    if (c.hidden) return { shown: false, edged: [], box: null }
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height), want = getComputedStyle(document.documentElement).getPropertyValue('--select').trim().match(/[0-9a-f]{2}/gi).map(x => parseInt(x, 16))
+    const is = (x, y) => { const i = (Math.round(y * devicePixelRatio) * d.width + Math.round(x * devicePixelRatio)) * 4; return d.data[i + 3] > 200 && want.every((v, k) => Math.abs(d.data[i + k] - v) < 24) }
+    const edged = [...document.querySelectorAll('.tl-clip')].filter(el => {
+      const b = el.getBoundingClientRect(), x = b.left - r.left, y = b.top - r.top + b.height / 2
+      return is(x + 1, y) || is(x + 0.5, y)
+    }).map(el => el.dataset.id)
+    return { shown: true, edged: edged.sort() }
+  })
+  for (const [size, count] of [['short film', 8], ['long film', 240]]) {
+    await page.evaluate(async ([n, sound]) => {
+      const ops = await import('/src/core/ops.ts'), { getState } = window.editor
+      getState().select([])
+      getState().edit(p => {
+        const all = Object.values(p.assets), films = all.filter(a => a.hasVideo)
+        for (let i = 0; i < n; i++) p = ops.appendClips(p, [ops.clipFromAsset(p, films[i % films.length], 0, 60)])
+        for (let i = 0; i < n; i += 4) p = ops.connectClip(p, ops.clipFromAsset(p, all.find(a => a.name === sound), 0, 50), 5 + i * 60)
+        return p
+      })
+    }, [count, path.basename(sound)])
+    await page.keyboard.press('Shift+Z')
+    await page.waitForTimeout(700)
+    const area = await page.locator('.tl-scroll').boundingBox()
+    // Begins right of the film, at the top, and ends in the middle of the storyline.
+    const start = [area.x + area.width - 12, area.y + 4], story = area.y + await page.evaluate(() => parseFloat(document.querySelector('.tl-lane0').style.top)) + 38
+    const touching = (x, y) => page.evaluate(([l, t, r, b]) => [...document.querySelectorAll('.tl-clip')].filter(el => { const c = el.getBoundingClientRect(); return c.left < r && c.right > l && c.top < b && c.bottom > t }).map(el => el.dataset.id).sort(), [x, start[1], start[0], y])
+    const drag = async (x, y) => { await page.mouse.move(...start); await page.mouse.down(); await page.mouse.move(x, y, { steps: 6 }); await twoFrames() }
+    const middle = area.x + area.width * 0.5
+    await drag(middle, story)
+    const during = await painted(), wanted = await touching(middle, story)
+    await page.screenshot({ path: path.join(out, `box-${count}-dragging.png`) })
+    check(`box, ${size}: the clips it touches light up while it is dragged`, during.shown && wanted.length > 2 && JSON.stringify(during.edged) === JSON.stringify(wanted), `${during.edged.length} lit, ${wanted.length} touched`)
+    // The last move and the release in one go: nothing of it may be lost.
+    await page.mouse.move(middle - 90, story)
+    await page.mouse.up()
+    const more = await touching(middle - 90, story), chosen = (await state(page)).selection
+    await twoFrames()
+    await page.screenshot({ path: path.join(out, `box-${count}-chosen.png`) })
+    const marked = await page.evaluate(() => [...document.querySelectorAll('.tl-clip.sel')].map(el => el.dataset.id).sort())
+    check(`box, ${size}: letting go chooses exactly those clips`, more.length > wanted.length && JSON.stringify([...chosen].sort()) === JSON.stringify(more) && JSON.stringify(marked) === JSON.stringify(more) && !(await painted()).shown, `${chosen.length} chosen, ${more.length} touched, ${marked.length} marked`)
+    // Escape puts back what was chosen; with Shift the box adds to it.
+    await drag(area.x + 40, story)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    const back = (await state(page)).selection
+    check(`box, ${size}: Escape puts back what was chosen`, JSON.stringify(back) === JSON.stringify(chosen) && !(await painted()).shown, `${back.length} of ${chosen.length}`)
+    await page.evaluate(() => { const s = window.editor.getState(); s.select([s.project.storyline[0].id]) })
+    await page.keyboard.down('Shift')
+    await drag(middle, story)
+    await page.mouse.up()
+    await page.keyboard.up('Shift')
+    const added = (await state(page)).selection
+    check(`box, ${size}: with Shift it adds to what was chosen`, added.length === wanted.length + 1 && wanted.every(id => added.includes(id)), `${added.length} chosen`)
+  }
+  // Zoomed in, the wheel moves the film under a box that is being dragged: the corner where it began moves along.
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Control+=')
+  await page.evaluate(() => { document.querySelector('.tl-scroll').scrollLeft = 1500 })
+  await page.waitForTimeout(500)
+  const area = await page.locator('.tl-scroll').boundingBox()
+  await page.mouse.move(area.x + 700, area.y + 4)
+  await page.mouse.down()
+  await page.mouse.move(area.x + 900, area.y + area.height - 20, { steps: 4 })
+  await page.mouse.wheel(300, 0)
+  await page.waitForTimeout(100)
+  const seen = await painted(), wide = await page.evaluate(([l, r]) => [...document.querySelectorAll('.tl-clip')].filter(el => { const c = el.getBoundingClientRect(); return c.left < r && c.right > l }).map(el => el.dataset.id).sort(), [area.x + 400, area.x + 900])
+  await page.mouse.up()
+  const got = [...(await state(page)).selection].sort()
+  check('box: it grows when the wheel moves the film under it', got.length > 2 && JSON.stringify(got) === JSON.stringify(wide) && JSON.stringify(seen.edged.filter(id => wide.includes(id))) === JSON.stringify(seen.edged), `${got.length} chosen, ${wide.length} touched, ${seen.edged.length} lit in view`)
+  check('box: no errors on the page', !problems.length, problems.join(' | '))
   await context.close()
 }
 
@@ -1413,6 +1493,7 @@ try {
   await run('filmstrip', filmstripRetry)
   await run('looks', looks)
   await run('zooming', zooming)
+  await run('box', boxed)
   await run('painted', painted)
   await run('keys', keysWindow)
   await run('phone touch', phoneTouch)

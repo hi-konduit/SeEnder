@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { createProject, findPlaced, projectDuration } from './ops'
+import { createProject, placeAll, projectDuration } from './ops'
 import type { Asset, Id, Project, ProjectSettings } from './types'
 
 export type Tool = 'select' | 'trim' | 'blade'
@@ -51,11 +51,14 @@ export const setRoom = (r: Room | null) => { room = r }
 /** Whether the drag in progress has made its undo step yet. Without one, a merged edit would hide in the step before it. */
 let stepOpen = false
 
-export const settle = (p: Project, s: Pick<EditorState, 'selection' | 'playhead'>) => ({
-  project: p,
-  selection: s.selection.filter(id => findPlaced(p, id)),
-  playhead: Math.min(s.playhead, projectDuration(p)),
-})
+export const settle = (p: Project, s: Pick<EditorState, 'selection' | 'playhead'>) => {
+  const there = new Set(placeAll(p).map(c => c.clip.id))
+  return {
+    project: p,
+    selection: s.selection.filter(id => there.has(id)),
+    playhead: Math.min(s.playhead, projectDuration(p)),
+  }
+}
 
 export const useEditor = create<EditorState>((set, get) => ({
   project: createProject(),
