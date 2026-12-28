@@ -1,0 +1,36 @@
+/** What each tester does. `place`: files that are on the storyline at the start. `size`: the window. `movie`: also export and measure. */
+const dog = '06_tiny_dog_A_runs_up.mp4', town = 'x1_town_day.mp4', dusk = 'x2_town_dusk.mp4', cake = '02_burnt_cake_A_two_people.mp4'
+const voice = 'voice_07_my-dog-was-tiny_take1.wav', music = 'music_sneaky-funny_104bpm.wav', boing = 'sfx_boing.wav'
+
+export const MISSIONS = [
+  { name: 'magnetic', files: [dog, town, cake, voice], place: [dog, town], movie: true,
+    job: 'Test the magnetic timeline. Insert a clip in the middle with w, append one with e, connect the voice with q above another clip. Drag a storyline clip to a new place (by_x) and trim both edges by dragging. Delete one clip and check that the gap closes and connected clips stay with their own clip. Undo and redo.' },
+  { name: 'keyframes', files: [dog, town], place: [dog, town], movie: true,
+    job: 'Test keyframes. Select a clip. In the inspector add a keyframe for scale at one frame, move the playhead, change the value, and add one for position or opacity too. Use the previous and next keyframe buttons, remove one, and check that the keys stay at the right frames and values. Then cut the clip in the middle of the animation and check both halves.' },
+  { name: 'speed', files: [dog, town, voice], place: [dog, town], movie: true,
+    job: 'Test speed. Select a clip, open the speed menu, set 50 percent, 200 percent, another percent, and use the speed ramp presets if there are some, and a hold frame with Shift+h. Check that the length changes by the right factor, that later clips move, and that the source frames stay inside the clip. Cut a clip with a speed change and trim its end by dragging.' },
+  { name: 'colour', files: [dog, town], place: [dog, town], give: 'cube', movie: true,
+    job: 'Test colour. Select a clip, open the colour tab of the inspector. Move exposure, contrast, saturation, temperature and compare the "picture average" before and after each. Open the looks, use one, change its strength, load a .cube file (a file is given by itself when you press the button), save the look, remove it. Resetting must bring the first picture average back.' },
+  { name: 'rollslip', files: [dog, town, cake], place: [dog, town, cake], movie: true,
+    job: 'Test the trim tool (key t). First cut away the ends of the clips with Control+b and Backspace so that there is spare source. Then with the trim tool: drag exactly on a cut to roll it (total length must not change), drag the middle of a clip to slip it (only src changes), and use the select tool (a) to trim edges. Try far too large drags: the source limits must hold.' },
+  { name: 'compound', files: [dog, town, voice], place: [dog, town], movie: true,
+    job: 'Test compound clips. Connect the voice with q. Select all with Control+a, make a compound clip with Alt+g, rename it, cut it, put a title over it, open it if you can, and break it apart with Control+Shift+g. Lengths and places of all clips must be the same after breaking apart. Undo everything.' },
+  { name: 'sound', files: [dog, voice, music, boing], place: [dog], movie: true,
+    job: 'Test sound. Put the voice above the video with q at frame 0, then the music with q. Select the music and change its volume, fades, and EQ preset, and use automatic ducking if there is a control for it. Check that ducking makes the music quieter only under the voice and that its values are right in the state. Move the voice and see what happens. Detach or mute sounds.' },
+  { name: 'titles', files: [dog, town], place: [dog, town], movie: true,
+    job: 'Test titles and transitions. Add two titles from the titles tab at different frames, change text, size, colour and position, put them in the same place so that they need two lanes, and move them. Add a dissolve on the cut with Alt+t, change its length, remove a clip next to it. Fades in and out from the inspector.' },
+  { name: 'xml', files: [dog, town, voice], place: [dog, town], give: 'last', movie: true,
+    job: 'Test Final Cut XML. Make a small edit first: cut, delete a piece, connect the voice with q, add a marker. Then press Export Final Cut XML and save it, then Import Final Cut XML (the file you saved is given by itself). The timeline you get must have the same clips, lengths and places as before. Read all warnings.' },
+  { name: 'light', files: [dog, town], place: [dog, town], movie: true,
+    job: 'Test the light 720p copies (proxies) and playing. Find the switch for light copies (maybe in the settings, a menu of the media or the viewer). Turn it on, wait until it is ready, play and pause, step with the arrow keys, scrub with the playhead, turn it off again. The picture average at one frame must stay nearly the same with it on and off. Also play backwards with j and forwards with l.' },
+  { name: 'mess', files: [dog, town, cake, voice, music], place: [dog, town, cake], movie: true,
+    job: 'Be a hasty user. Do many different edits quickly, several keys at a time: copy, paste, duplicate, nudge, disable, hold frame, gap delete, markers, undo half of it, go on. Use the right-click menu of a clip. Try things at frame 0 and at the very end. Look for clips that vanish, wrong lengths, and messages that make no sense.' },
+  { name: 'projects', files: [dog, town], place: [dog],
+    job: 'Test projects and settings. Rename the project, open the projects window, make a new project, go back to the first one: its clips must still be there. Change frame size and frame rate and see what happens to the clips. Open and close every window you find with Escape and with its Close button.' },
+  { name: 'tablet', files: [dog, town, voice], place: [dog, town], size: [820, 1180], movie: true,
+    job: 'You are on a tablet. Test that everything can be reached: media, titles, inspector, viewer, timeline, export window (open it, read it, close it). Do a normal edit: cut, trim by dragging, delete, connect the voice, change scale in the inspector, undo.' },
+  { name: 'phone', files: [dog, town, voice], place: [dog, town], size: [390, 844], movie: true,
+    job: 'You are on a phone. Test that everything can be reached with the buttons on the screen, without keys where possible: media, titles, inspector, viewer, timeline, export window (open it, read it, close it). Do a normal edit: cut, trim by dragging, delete, connect the voice, change scale in the inspector, undo.' },
+  { name: 'room', files: [dog, town, voice], place: [dog, town], room: true,
+    job: 'You share this project with Ben, who edits at the same time as you: after each of your actions he may have trimmed, nudged or marked something, and that is right. Cut, move, trim, delete, connect the voice, undo your own edits. Undo must take back your edit and never his. Clips must not vanish or double.' },
+]

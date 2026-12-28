@@ -78,6 +78,7 @@ node tests/e2e/full.mjs build         # a whole film with your own footage folde
 node tests/multiplayer/run.mjs      # three browsers in one shared project
 node tests/desktop/light-and-backup.mjs  # light copies and backup in the Linux app, against a pretend Drive
 node tests/desktop/run.mjs  # the real Linux app, driven by WebKitWebDriver; see the top of the file
+node tests/qa/haiku.mjs          # testers that are language models, or random mouse and keys (monkey-1); see the top of the file
 ```
 
 `SEENDER_ONLY=desktop,looks` runs only those parts of `tests/e2e/run.mjs`; the names are at the end of the file.

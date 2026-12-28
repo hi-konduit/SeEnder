@@ -609,6 +609,9 @@ async function share() {
   // A has the SFX in the hand, B presses Fix, then A lets go.
   s = await info(a)
   const sfx = s.clips.find(c => c.name.startsWith('sfx_'))
+  // It can lie on a lane below what the window shows.
+  await a.locator(`.tl-clip[data-id="${sfx.id}"]`).evaluate(e => e.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  await sleep(200)
   const before = s.total, bx = await box(a, sfx.id)
   await a.mouse.move(bx.x + bx.width / 2, bx.y + bx.height / 2)
   await a.mouse.down()
