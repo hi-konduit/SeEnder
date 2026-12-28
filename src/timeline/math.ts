@@ -233,7 +233,9 @@ const fresh = <T extends Clip>(c: T): T => {
 export function paste(p: Project, copied: Copied[], frame: number, connected: boolean): Pasted {
   // Media and compound clips belong to their project: what another one does not have cannot be pasted into it.
   const usable = copied.filter(c => (!c.clip.assetId || p.assets[c.clip.assetId]) && (!c.clip.compoundId || p.compounds?.[c.clip.compoundId]))
-  const all = usable.map(c => ({ ...c, clip: fresh(c.clip) }))
+  // A connected clip cannot carry others, so what hung on it is connected by itself. An empty gap has nothing to connect.
+  const flat = connected ? usable.flatMap(c => [c, ...((c.clip as StoryItem).connected ?? []).map(k => ({ clip: k as Clip, at: c.at + k.offset, lane: k.lane }))]).filter(c => c.clip.kind !== 'gap') : usable
+  const all = flat.map(c => ({ ...c, clip: fresh(c.clip) }))
   if (!all.length) return { project: p, ids: [], end: frame }
   const story = connected ? [] : all.filter(c => !(c.lane !== 0 && ops.isSound(p, c.clip)))
   let q = story.length ? ops.insertClips(p, story.map(c => c.clip), frame) : p

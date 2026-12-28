@@ -136,6 +136,8 @@ export function setSpeeds(p: Project, id: Id, parts: { share: number; rate: numb
   const c = findPlaced(p, id)?.clip
   if (!c || !canRetime(p, c) || !parts.length || parts.some(s => !(s.share > 0) || !(s.rate > 0))) return p
   const [lo, hi] = usedSource(c)
+  // All of it is one held frame: there is nothing to play faster or slower.
+  if (hi - lo < 1e-6) return p
   const total = assetFrames(p.assets[c.assetId!], p.settings.fps)
   const all = parts.reduce((n, s) => n + s.share, 0)
   const rates = parts.map(s => clampRate(s.rate))
@@ -150,8 +152,9 @@ export function setSpeeds(p: Project, id: Id, parts: { share: number; rate: numb
   })
   const end = points.at(-1)!.at
   if (total - hi > 1e-6) points.push({ at: end + (total - hi) / rates.at(-1)!, source: total })
-  const first = Math.round(start)
-  const duration = Math.max(1, Math.min(Math.round(end - start), Math.floor(points.at(-1)!.at + 1e-6) - first))
+  const last = Math.floor(points.at(-1)!.at + 1e-6)
+  const first = Math.max(0, Math.min(Math.round(start), last - 1))
+  const duration = Math.max(1, Math.min(Math.round(end - start), last - first))
   return retimed(p, id, { points, keepPitch: keepPitch ?? c.retime?.keepPitch ?? true }, first, duration)
 }
 

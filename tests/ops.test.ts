@@ -135,3 +135,33 @@ describe('the end of the film', () => {
     expect(ops.cutAfter(ops.connectClip(p, music(p), total + 40), total).storyline.map(i => i.id)).toEqual(ids)
   })
 })
+
+describe('tidying up after an edit', () => {
+  it('a clip that gets shorter keeps only the part of its fades that fits', () => {
+    const { p, ids } = film()
+    const faded = ops.updateClip(p, ids[0], { fadeIn: 50, fadeOut: 60 })
+    const cut = ops.blade(faded, 20)
+    expect(cut.storyline.slice(0, 2).map(i => [i.duration, i.fadeIn, i.fadeOut])).toEqual([[20, 20, 0], [80, 0, 60]])
+    expect(ops.trimClip(faded, ids[0], 'end', -90).storyline[0]).toMatchObject({ duration: 10, fadeIn: 10, fadeOut: 10 })
+  })
+  it('connected clips that slide over each other get lanes of their own, in the same stacking order', () => {
+    const { p, ids } = film()
+    const title = (text: string) => ops.titleClip(p, text, {}, 1)
+    let q = p
+    for (const [t, at, lane] of [['low', 60, 1], ['later', 110, 1], ['high', 112, 2]] as const) q = ops.connectClip(q, title(t), at, lane)
+    const lanes = (x: Project) => Object.fromEntries(ops.placeAll(x).filter(c => c.lane).map(c => [c.clip.title!.text, [c.at, c.lane]]))
+    expect(lanes(q)).toEqual({ low: [60, 1], later: [110, 1], high: [112, 2] })
+    // The storyline closes up by 30 frames: "later" is now under "low"'s end.
+    expect(lanes(ops.trimClip(q, ids[0], 'end', -30))).toEqual({ low: [60, 1], later: [80, 2], high: [82, 3] })
+  })
+  it('sounds move down and pictures up', () => {
+    const { p, ids } = film()
+    let q = p
+    for (const at of [60, 110]) q = ops.connectClip(q, ops.clipFromAsset(p, p.assets.m, 0, 30), at, -1)
+    expect(ops.placeAll(ops.trimClip(q, ids[0], 'end', -30)).filter(c => c.lane).map(c => [c.at, c.lane])).toEqual([[60, -1], [80, -2]])
+  })
+  it('an edit that needs no tidying leaves the clips as they were', () => {
+    const { p, ids } = film()
+    expect(ops.updateClip(p, ids[0], { opacity: 0.5 }).storyline[1]).toBe(p.storyline[1])
+  })
+})

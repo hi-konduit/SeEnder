@@ -123,7 +123,33 @@ export function freeLane(p: Project, at: number, duration: number, below: boolea
 
 // ---------------------------------------------------------------- writing
 
-export const withStory = (p: Project, storyline: StoryItem[]): Project => ({ ...p, storyline: dropBadTransitions(storyline) })
+/** Every edit ends here, so what must be true of any project is put right here. */
+export const withStory = (p: Project, storyline: StoryItem[]): Project => ({ ...p, storyline: spreadLanes(dropBadTransitions(storyline).map(fitFades)) })
+
+/** A clip that got shorter keeps the part of its fades that fits. */
+function fitFades<T extends Clip>(c: T): T {
+  const hung = (c as Clip as StoryItem).connected
+  const fitted = hung?.map(fitFades)
+  const same = c.fadeIn <= c.duration && c.fadeOut <= c.duration && !fitted?.some((k, i) => k !== hung[i])
+  return same ? c : { ...c, fadeIn: Math.min(c.fadeIn, c.duration), fadeOut: Math.min(c.fadeOut, c.duration), ...(fitted && { connected: fitted }) }
+}
+
+/** When the storyline closes up, connected clips can slide over each other: the later one moves outwards, and what lay above it stays above. */
+export function spreadLanes(items: StoryItem[]): StoryItem[] {
+  let at = 0
+  const all = items.flatMap(i => { const from = at; at += i.duration; return i.connected.map(clip => ({ clip, from: from + clip.offset, to: from + clip.offset + clip.duration })) })
+  if (all.length < 2) return items
+  all.sort((a, b) => Math.abs(a.clip.lane) - Math.abs(b.clip.lane) || a.from - b.from || (a.clip.id < b.clip.id ? -1 : 1))
+  const taken = new Map<number, { from: number; to: number }[]>(), moved = new Map<Id, number>()
+  for (const { clip, from, to } of all) {
+    let { lane } = clip
+    while (taken.get(lane)?.some(t => from < t.to && t.from < to)) lane += Math.sign(lane)
+    taken.set(lane, [...(taken.get(lane) ?? []), { from, to }])
+    if (lane !== clip.lane) moved.set(clip.id, lane)
+  }
+  if (!moved.size) return items
+  return items.map(i => i.connected.some(c => moved.has(c.id)) ? { ...i, connected: i.connected.map(c => moved.has(c.id) ? { ...c, lane: moved.get(c.id)! } : c) } : i)
+}
 
 /** A dissolve cannot sit next to a gap, at the end, or be longer than either clip. */
 function dropBadTransitions(items: StoryItem[]): StoryItem[] {

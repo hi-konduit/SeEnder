@@ -16,6 +16,21 @@ const clip = (p: Project, i: number) => p.storyline[i]
 /** What each timeline frame shows, for checking that an edit moved nothing it should not. */
 const picture = (p: Project) => placeAll(p).filter(c => c.clip.kind === 'media').flatMap(c => Array.from({ length: c.clip.duration }, (_, i) => `${c.at + i}:${c.clip.assetId}@${sourceFrame(c.clip, i)}`)).sort()
 
+describe('speed at the edges', () => {
+  it('a ramp leaves a clip that only shows one held frame as it is', () => {
+    const p = film(), held = holdFrame(p, clip(p, 0).id, 40, 30), still = blade(blade(held, 45), 60)
+    expect(speedRamp(still, clip(still, 1).id, 0.5, 3)).toBe(still)
+  })
+  it('a ramp on the last frame of a file stays inside the file', () => {
+    for (const [from, to] of [[1, 3], [0.5, 3], [1, 0.5], [3, 0.5], [2, 3]]) {
+      let p = addAsset(createProject(), asset('a', 4))
+      p = appendClips(p, [clipFromAsset(p, p.assets.a, 119, 1)])
+      const c = clip(speedRamp(p, clip(p, 0).id, from, to), 0)
+      expect(c.start + c.duration).toBeLessThanOrEqual(Math.floor(c.retime!.points.at(-1)!.at + 1e-6))
+    }
+  })
+})
+
 describe('keyframes', () => {
   it('reads between keyframes and holds the ends', () => {
     let p = film()

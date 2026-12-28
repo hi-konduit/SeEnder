@@ -129,6 +129,15 @@ describe('clipboard', () => {
     expect(where(done.project, done.ids[0])).toEqual([1, 40, 100])
     expect(done.end).toBe(140)
   })
+  it('connects what hung on a copied clip too, and never an empty gap', () => {
+    const { p, a, s } = film()
+    const sound = ops.placeAll(p).find(c => c.clip.id === s)!, host = sound.hostId!
+    const done = m.paste(p, m.copyClips(p, [host]), 200, true)
+    expect(done.ids.length).toBe(1 + p.storyline.find(i => i.id === host)!.connected.length)
+    expect(ops.placeAll(done.project).filter(c => c.clip.name === sound.clip.name).length).toBe(2)
+    const gapped = ops.replaceWithGap(p, [a]), gap = gapped.storyline.find(i => i.kind === 'gap')!
+    expect(ops.placeAll(m.paste(gapped, m.copyClips(gapped, [gap.id]), 0, true).project).some(c => c.lane && c.clip.kind === 'gap')).toBe(false)
+  })
 })
 
 describe('ruler', () => {
