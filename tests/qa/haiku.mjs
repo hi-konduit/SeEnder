@@ -4,7 +4,7 @@
  *   SEENDER_QA_URL=http://127.0.0.1:45950/v1 node tests/qa/haiku.mjs keyframes speed
  * Needs an OpenAI-style server. Starts the editor and a relay for the rooms by itself.
  * SEENDER_QA_MODEL, SEENDER_QA_KEY  the model and its key. SEENDER_PACK  footage folder. SEENDER_SHOTS  where the reports go.
- * SEENDER_QA_STEPS  answers per tester, with up to 4 actions each (14). `monkey-1`, `monkey-2` ... are testers without a model: random actions. Without names every mission runs, SEENDER_QA_AT_ONCE (4) at a time.
+ * SEENDER_QA_STEPS  answers per tester, with up to 4 actions each (14). `monkey-1`, `monkey-2` ... are testers without a model: random actions. Without names every mission runs, SEENDER_QA_AT_ONCE (1) at a time: more than one makes the computer slow for the person using it.
  */
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -399,7 +399,7 @@ await dev.listen()
 web = `http://127.0.0.1:${dev.httpServer.address().port}/`
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? '/usr/bin/chromium', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] })
 try {
-  await Promise.all(Array.from({ length: Number(process.env.SEENDER_QA_AT_ONCE ?? 4) }, async () => { for (let m; (m = todo.shift());) await run(browser, m) }))
+  await Promise.all(Array.from({ length: Number(process.env.SEENDER_QA_AT_ONCE ?? 1) }, async () => { for (let m; (m = todo.shift());) await run(browser, m) }))
 } finally {
   await browser.close()
   await dev.close()
