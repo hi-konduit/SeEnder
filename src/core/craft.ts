@@ -1,20 +1,13 @@
 /** The finer edits: keyframes, speed, roll, slip and compound clips. Pure, like ops.ts. */
 import { mapKeys, shiftKeys, valueAt } from './animate'
-import { asConnected, connectClip, cutAfter, findPlaced, freeLane, gapItem, newId, placeAll, refit, updateClip, withStory } from './ops'
+import { asConnected, connectClip, cutAfter, findPlaced, freeLane, gapItem, isSound, laterStart, newId, placeAll, startOf, updateClip, withStory } from './ops'
 import { assetFrames, localFrames, sourceTime, speedParts } from './retime'
-import type { Clip, ConnectedClip, Ease, Id, Key, KeyProp, Project, Retime, StoryItem } from './types'
+import type { Clip, ConnectedClip, Ease, Id, Key, KeyProp, PlacedClip, Project, Retime, StoryItem } from './types'
 
 /** Replace one clip wherever it is. */
 function change(p: Project, id: Id, fn: <T extends Clip>(c: T) => T): Project {
   return withStory(p, p.storyline.map(i => i.id === id ? fn(i)
     : i.connected.some(c => c.id === id) ? { ...i, connected: i.connected.map(c => c.id === id ? fn(c) : c) } : i))
-}
-
-/** Dissolves beside a clip whose spare source changed. */
-function refitAround(p: Project, id: Id): Project {
-  const k = p.storyline.findIndex(i => i.id === id)
-  if (k < 0) return p
-  return [p.storyline[k - 1], p.storyline[k]].reduce((r, i) => (i?.transition ? refit(r, i.id, i.transition.duration) : r), p)
 }
 
 // ---------------------------------------------------------------- keyframes
@@ -93,7 +86,7 @@ function retimed(p: Project, id: Id, retime: Retime | undefined, start: number, 
     if (hung) (n as unknown as StoryItem).connected = hung.map(h => ({ ...h, offset: Math.round(h.offset * k) }))
     return n
   })
-  return refitAround(relane(q, id), id)
+  return relane(q, id)
 }
 
 /** A connected clip that grew may now cover its neighbour: it moves to a free lane. So do those on a storyline clip whose places changed. */
@@ -104,7 +97,7 @@ function relane(p: Project, id: Id): Project {
   return moved.reduce((q, m) => {
     const { at, lane, clip } = findPlaced(q, m)!
     const hit = placeAll(q).some(c => c.lane === lane && c.clip.id !== m && c.at < at + clip.duration && at < c.at + c.clip.duration)
-    return hit ? change(q, m, c => ({ ...c, lane: freeLane(q, at, clip.duration, lane < 0, [m]) })) : q
+    return hit ? change(q, m, c => ({ ...c, lane: freeLane(q, at, clip.duration, lane < 0, [m], lane) })) : q
   }, p)
 }
 
@@ -201,7 +194,7 @@ export function holdFrame(p: Project, id: Id, frame: number, length: number): Pr
     if (hung) (n as unknown as StoryItem).connected = hung.map(h => ({ ...h, offset: h.offset > frame ? h.offset + length : h.offset }))
     return n
   })
-  return refitAround(relane(q, id), id)
+  return relane(q, id)
 }
 
 // ---------------------------------------------------------------- roll and slip
@@ -226,7 +219,7 @@ export function rollEdit(p: Project, id: Id, delta: number): Project {
     ...later, duration: b.duration - delta, fadeIn: Math.min(b.fadeIn, b.duration - delta),
     connected: hung.filter(c => c.offset >= cut).map(c => ({ ...c, offset: c.offset - cut })),
   }
-  return refitAround(refitAround(withStory(p, items), a.id), b.id)
+  return withStory(p, items)
 }
 
 /** Show another part of the source in the same place: positive is later. */
@@ -238,12 +231,27 @@ export function slipClip(p: Project, id: Id, delta: number): Project {
   delta = Math.max(-c.start, Math.min(Math.round(delta), total - c.start - c.duration))
   if (!delta) return p
   // The animation stays where it is on the timeline.
-  return refitAround(change(p, id, x => ({ ...shiftKeys(x, delta), start: x.start + delta })), id)
+  return change(p, id, x => ({ ...shiftKeys(x, delta), start: x.start + delta }))
 }
 
 // ---------------------------------------------------------------- compound clips
 
-/** Make one clip of several. Storyline clips take everything between them and all that hangs on them along. */
+const overlap = (a: PlacedClip, b: PlacedClip) => a.at < b.at + b.clip.duration && b.at < a.at + a.clip.duration
+
+/**
+ * What hangs on these storyline clips but cannot go into a compound with them: a clip that runs on past the end would be cut
+ * off there, and a picture above one that stays outside would end up under it.
+ */
+function staysOut(p: Project, hosts: Set<Id>, end: number): Set<Id> {
+  const hung = placeAll(p).filter(c => c.lane).sort((a, b) => Math.abs(a.lane) - Math.abs(b.lane))
+  const picture = (c: PlacedClip) => !isSound(p, c.clip)
+  const out: PlacedClip[] = []
+  for (const c of hung)
+    if (!hosts.has(c.hostId!) || c.at + c.clip.duration > end || (picture(c) && out.some(o => picture(o) && o.lane * c.lane > 0 && overlap(o, c)))) out.push(c)
+  return new Set(out.filter(c => hosts.has(c.hostId!)).map(c => c.clip.id))
+}
+
+/** Make one clip of several. What hangs over the end stays connected outside, so that the film stays the same. Storyline clips take everything between them and all that hangs on them along. */
 export function groupClips(p: Project, ids: Id[], name = 'Compound Clip'): { project: Project; id: Id | null } {
   const none = { project: p, id: null }
   const picked = placeAll(p).filter(c => ids.includes(c.clip.id) && c.clip.kind !== 'gap')
@@ -261,12 +269,15 @@ export function groupClips(p: Project, ids: Id[], name = 'Compound Clip'): { pro
     const { transition, ...last } = inside.at(-1)!
     inside = [...inside.slice(0, -1), last]
     const duration = inside.reduce((n, x) => n + x.duration, 0)
+    const start = startOf(p, from)
+    const stay = staysOut(p, new Set(inside.map(x => x.id)), start + duration)
+    const out = placeAll({ ...p, storyline: inside }).filter(c => stay.has(c.clip.id))
+    inside = inside.map(x => ({ ...x, connected: x.connected.filter(c => !stay.has(c.id)) }))
     const clip = clean(make(duration))
-    const item: StoryItem = { ...clip, connected: [], ...(transition && { transition }) }
+    const item: StoryItem = { ...clip, connected: out.map(c => asConnected(c.clip, c.lane, c.at)), ...(transition && { transition }) }
     const items = [...p.storyline.slice(0, from), item, ...p.storyline.slice(to + 1)]
     // Connected clips picked elsewhere stay where they are. A compound has no spare source, so dissolves into it are cut to fit.
-    const q = withStory({ ...p, compounds: { ...p.compounds, [compoundId]: { id: compoundId, name, storyline: inside } } }, items)
-    return { project: refitAround(q, item.id), id: item.id }
+    return { project: withStory({ ...p, compounds: { ...p.compounds, [compoundId]: { id: compoundId, name, storyline: inside } } }, items), id: item.id }
   }
 
   const at = Math.min(...picked.map(c => c.at))
@@ -289,23 +300,30 @@ function insideOf(p: Project, c: Clip): StoryItem[] {
   if (!storyline) return []
   const cut = cutAfter({ ...p, storyline, markers: [] }, c.start + c.duration).storyline
   const items: StoryItem[] = []
+  // What hangs on a clip before the part in use can still reach into it.
+  let reaching: ConnectedClip[] = []
   let at = 0
   for (const x of cut) {
     const skip = Math.max(0, c.start - at)
     at += x.duration
+    reaching.push(...x.connected.filter(k => k.offset + k.duration > skip).map((k): ConnectedClip => {
+      const late = Math.max(0, skip - k.offset)
+      return { ...(late ? { ...laterStart(k, late), duration: k.duration - late, fadeIn: 0 } : k), id: newId(), offset: Math.max(0, k.offset - skip) }
+    }))
     if (skip >= x.duration) continue
-    const own = localFrames(p, x) !== Infinity
-    const head: StoryItem = skip ? { ...(own ? { ...x, start: x.start + skip } : shiftKeys(x, -skip)), duration: x.duration - skip, fadeIn: 0 } : x
-    items.push({
-      ...head, id: newId(),
-      connected: x.connected.filter(k => k.offset + k.duration > skip).map((k): ConnectedClip => {
-        const late = Math.max(0, skip - k.offset)
-        const kept = late ? { ...(localFrames(p, k) !== Infinity ? { ...k, start: k.start + late } : shiftKeys(k, -late)), duration: k.duration - late, fadeIn: 0 } : k
-        return { ...kept, id: newId(), offset: Math.max(0, k.offset - skip) }
-      }),
-    })
+    items.push({ ...(skip ? { ...laterStart(x, skip), duration: x.duration - skip, fadeIn: 0 } : x), id: newId(), connected: reaching })
+    reaching = []
   }
   return items
+}
+
+/** Clips on lanes past `lane` that share time with the clips `inner` move out by `by` lanes, and so does what is above them: what was on top stays on top. */
+function makeRoom(p: Project, inner: PlacedClip[], lane: number, side: 1 | -1, by: number): Project {
+  if (by < 1) return p
+  const moved = new Set<Id>(), taken = [...inner]
+  for (const c of placeAll(p).filter(c => c.lane * side > Math.abs(lane)).sort((a, b) => (a.lane - b.lane) * side))
+    if (taken.some(t => overlap(t, c))) { taken.push(c); moved.add(c.clip.id) }
+  return { ...p, storyline: p.storyline.map(i => ({ ...i, connected: i.connected.map(c => moved.has(c.id) ? { ...c, lane: c.lane + side * by } : c) })) }
 }
 
 /** Put the clips of a compound back on the timeline. What was done to the compound itself (size, fades, colour) is lost, as in Final Cut. */
@@ -314,19 +332,36 @@ export function ungroupClip(p: Project, id: Id): Project {
   if (placed?.clip.kind !== 'compound') return p
   const inside = insideOf(p, placed.clip)
   if (!inside.length) return p
+  const inner = placeAll({ ...p, storyline: inside }).map(c => ({ ...c, at: c.at + placed.at }))
+  const without = { ...p, storyline: p.storyline.map(i => ({ ...i, connected: i.connected.filter(c => c.id !== id) })) }
   if (!placed.lane) {
     const i = p.storyline.findIndex(x => x.id === id)
-    const { transition, connected } = p.storyline[i]
-    const at = placed.at
-    const last = inside.length - 1
-    const { transition: _t, ...end } = inside[last]
-    const items = [...p.storyline.slice(0, i), ...inside.slice(0, last), { ...end, ...(transition && { transition }) }, ...p.storyline.slice(i + 1)]
-    const q = connected.reduce((r, c) => connectClip(r, c, at + c.offset, c.lane), withStory(p, items))
-    return inside.reduce((r, x) => refitAround(r, x.id), refitAround(q, items[i].id))
+    const { transition } = p.storyline[i]
+    const { transition: _t, ...end } = inside.at(-1)!
+    const hung = [...inside.slice(0, -1), { ...end, ...(transition && { transition }) }]
+    let q = without
+    for (const side of [1, -1] as const) {
+      const on = inner.filter(c => c.lane * side > 0)
+      q = makeRoom(q, on, 0, side, Math.max(0, ...on.map(c => c.lane * side)))
+    }
+    // What hung on the compound hangs on the clip that is now under it.
+    let at = 0
+    const ends = hung.map(x => (at += x.duration))
+    const outer = q.storyline[i].connected
+    for (const c of outer) {
+      const under = ends.findIndex(e => c.offset < e), k = under < 0 ? ends.length - 1 : under
+      hung[k] = { ...hung[k], connected: [...hung[k].connected, { ...c, offset: c.offset - (ends[k] - hung[k].duration) }] }
+    }
+    return withStory(p, [...q.storyline.slice(0, i), ...hung, ...q.storyline.slice(i + 1)])
   }
-  let q = withStory(p, p.storyline.map(i => ({ ...i, connected: i.connected.filter(c => c.id !== id) })))
-  for (const c of placeAll({ ...p, storyline: inside }).sort((a, b) => Math.abs(a.lane) - Math.abs(b.lane)))
-    if (c.clip.kind !== 'gap') q = connectClip(q, asConnected(c.clip, 1, 0), placed.at + c.at, c.lane || Math.abs(placed.lane))
+  const side = placed.lane > 0 ? 1 : -1
+  const clips = inner.filter(c => c.clip.kind !== 'gap')
+  // Its pictures take the compound's lane and the ones past it, in their order.
+  const pictures = clips.filter(c => !isSound(p, c.clip))
+  const lanes = [...new Set(pictures.map(c => c.lane))].sort((a, b) => (a - b) * side)
+  let q = withStory(p, makeRoom(without, pictures, placed.lane, side, lanes.length - 1).storyline)
+  for (const c of [...pictures.sort((a, b) => (a.lane - b.lane) * side), ...clips.filter(c => isSound(p, c.clip)).sort((a, b) => b.lane - a.lane)])
+    q = connectClip(q, asConnected(c.clip, 1, 0), c.at, isSound(p, c.clip) ? Math.min(-1, c.lane) : placed.lane + side * lanes.indexOf(c.lane))
   return q
 }
 

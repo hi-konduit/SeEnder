@@ -1,6 +1,5 @@
 /** Dead air: finding the pauses in the talking and cutting them out, with everything else staying on its moment. */
-import { connectClip, placeAll, blade, newId, projectDuration, refit, withStory } from '../core/ops'
-import { shiftKeys } from '../core/animate'
+import { connectClip, placeAll, blade, newId, laterStart, projectDuration, withStory } from '../core/ops'
 import { fpsOf } from '../core/time'
 import type { Clip, ConnectedClip, Id, Project, StoryItem } from '../core/types'
 import { audible, listen, roleOf, type Choices, type Ears } from './ears'
@@ -115,15 +114,12 @@ export function removeRange(p: Project, from: number, to: number, isBed: (c: Cli
     } else {
       if (a < from) keep({ ...clip, duration: from - a, fadeOut: 0 }, a)
       if (b > to) {
-        const skip = to - a
-        const later = clip.kind === 'media' || clip.kind === 'compound' ? { ...clip, start: clip.start + skip } : shiftKeys(clip, -skip)
-        keep({ ...later, id: a < from ? newId() : clip.id, duration: b - to, fadeIn: 0 }, from)
+        keep({ ...laterStart(clip, to - a), id: a < from ? newId() : clip.id, duration: b - to, fadeIn: 0 }, from)
       }
     }
   }
   moved.sort((x, y) => Math.abs(x.lane) - Math.abs(y.lane) || x.at - y.at)
   for (const m of moved) q = connectClip(q, m.clip as ConnectedClip, m.at, m.lane)
-  for (const i of q.storyline) if (i.transition) q = refit(q, i.id, i.transition.duration)
   const markers = p.markers.map(m => ({ ...m, frame: m.frame >= to ? m.frame - length : Math.min(m.frame, from) }))
   return { ...q, markers: markers.filter((m, i) => m.frame !== markers[i + 1]?.frame) }
 }

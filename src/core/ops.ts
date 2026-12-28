@@ -113,18 +113,18 @@ export function snapPoints(p: Project, except: Id[] = []): number[] {
   return [...s].sort((a, b) => a - b)
 }
 
-/** First lane on the clip's side (sound below, the rest above) that is free for [at, at + duration). */
-export function freeLane(p: Project, at: number, duration: number, below: boolean, except: Id[] = []): number {
+/** First lane on the clip's side (sound below, the rest above) that is free for [at, at + duration), going outwards from `first`. */
+export function freeLane(p: Project, at: number, duration: number, below: boolean, except: Id[] = [], first = 1): number {
   const step = below ? -1 : 1
   const placed = placeAll(p).filter(c => c.lane !== 0 && !except.includes(c.clip.id))
-  for (let lane = step; ; lane += step)
+  for (let lane = step * Math.abs(first); ; lane += step)
     if (!placed.some(c => c.lane === lane && c.at < at + duration && at < c.at + c.clip.duration)) return lane
 }
 
 // ---------------------------------------------------------------- writing
 
 /** Every edit ends here, so what must be true of any project is put right here. */
-export const withStory = (p: Project, storyline: StoryItem[]): Project => ({ ...p, storyline: spreadLanes(dropBadTransitions(storyline).map(fitFades)) })
+export const withStory = (p: Project, storyline: StoryItem[]): Project => ({ ...p, storyline: spreadLanes(fitDissolves(p, storyline).map(fitFades)) })
 
 /** A clip that got shorter keeps the part of its fades that fits. */
 function fitFades<T extends Clip>(c: T): T {
@@ -151,14 +151,22 @@ export function spreadLanes(items: StoryItem[]): StoryItem[] {
   return items.map(i => i.connected.some(c => moved.has(c.id)) ? { ...i, connected: i.connected.map(c => moved.has(c.id) ? { ...c, lane: moved.get(c.id)! } : c) } : i)
 }
 
-/** A dissolve cannot sit next to a gap, at the end, or be longer than either clip. */
-function dropBadTransitions(items: StoryItem[]): StoryItem[] {
+/** Frames of source a clip has beyond its two ends: what a dissolve shows. Stills and titles never run out. */
+export const spareBefore = (p: Project, c: Clip) => (localFrames(p, c) === Infinity ? Infinity : c.start)
+export const spareAfter = (p: Project, c: Clip) => localFrames(p, c) - c.start - c.duration
+
+/** Half of the longest dissolve between two clips, up to the length asked for; below 1 there is no room. */
+const dissolveHalf = (p: Project, a: StoryItem, b: StoryItem | undefined, duration: number) => !b || a.kind === 'gap' || b.kind === 'gap' ? 0
+  : Math.floor(Math.min(duration / 2, spareAfter(p, a), spareBefore(p, b), a.duration / 2, b.duration / 2))
+
+/** Edits change which clips meet and how much source is left: a dissolve gets shorter to fit, or goes when there is no room at all. */
+function fitDissolves(p: Project, items: StoryItem[]): StoryItem[] {
   return items.map((item, i) => {
     if (!item.transition) return item
-    const next = items[i + 1]
-    if (next && item.kind !== 'gap' && next.kind !== 'gap' && item.transition.duration <= Math.min(item.duration, next.duration)) return item
-    const { transition: _t, ...rest } = item
-    return rest
+    const half = dissolveHalf(p, item, items[i + 1], item.transition.duration)
+    if (half * 2 === item.transition.duration) return item
+    const { transition, ...rest } = item
+    return half < 1 ? rest : { ...rest, transition: { ...transition, duration: half * 2 } }
   })
 }
 
@@ -185,7 +193,7 @@ export function insertClips(p: Project, clips: Clip[], frame: number, split = tr
 export const appendClips = (p: Project, clips: Clip[]): Project =>
   clips.length ? withStory(p, [...p.storyline, ...clips.map(asStory)]) : p
 
-/** Hang a clip on the storyline item under `at`. A gap is added when the storyline does not reach that far. */
+/** Hang a clip on the storyline item under `at`. A gap is added when the storyline does not reach that far. A taken lane sends it further out, never under what is there. */
 export function connectClip(p: Project, clip: Clip, at: number, lane?: number): Project {
   at = Math.max(0, Math.round(at))
   const items = [...p.storyline]
@@ -198,7 +206,7 @@ export function connectClip(p: Project, clip: Clip, at: number, lane?: number): 
   const q = { ...p, storyline: items }
   const below = lane !== undefined ? lane < 0 : isSound(p, clip)
   const i = indexAt(q, at)
-  const target = lane && !collides(q, at, clip.duration, lane, clip.id) ? lane : freeLane(q, at, clip.duration, below, [clip.id])
+  const target = lane && !collides(q, at, clip.duration, lane, clip.id) ? lane : freeLane(q, at, clip.duration, below, [clip.id], lane || 1)
   items[i] = { ...items[i], connected: [...items[i].connected, asConnected(clip, target, at - startOf(q, i))] }
   return withStory(p, items)
 }
@@ -252,7 +260,7 @@ function halves<T extends Clip>(c: T, cut: number): [T, T] {
 }
 
 /** The clip starting `by` frames later in its own time. A title has no source to move along, so its keyframes move back. */
-const laterStart = <T extends Clip>(c: T, by: number): T =>
+export const laterStart = <T extends Clip>(c: T, by: number): T =>
   c.kind === 'media' || c.kind === 'compound' ? { ...c, start: c.start + by } : shiftKeys(c, -by)
 
 /** Ripple delete: the storyline closes up. Clips hanging on a deleted item go with it unless `keepConnected`. */
@@ -305,15 +313,10 @@ export function trimClip(p: Project, id: Id, edge: 'start' | 'end', delta: numbe
     ? { ...x, duration: x.duration + delta }
     : { ...(limited ? { ...x, start: x.start + delta } : shiftKeys(x, -delta)), duration: x.duration - delta }
 
-  if (placed.lane === 0) {
-    const q = withStory(p, p.storyline.map(i => i.id !== id ? i : {
-      ...cut(i),
-      connected: edge === 'start' ? i.connected.map(k => ({ ...k, offset: Math.max(0, k.offset - delta) })) : i.connected,
-    }))
-    // A longer clip leaves less spare source for the dissolves beside it.
-    const k = q.storyline.findIndex(i => i.id === id)
-    return [q.storyline[k - 1], q.storyline[k]].reduce((r, i) => (i?.transition ? refit(r, i.id, i.transition.duration) : r), q)
-  }
+  if (placed.lane === 0) return withStory(p, p.storyline.map(i => i.id !== id ? i : {
+    ...cut(i),
+    connected: edge === 'start' ? i.connected.map(k => ({ ...k, offset: Math.max(0, k.offset - delta) })) : i.connected,
+  }))
   const at = edge === 'start' ? placed.at + delta : placed.at
   return connectClip(deleteClips(p, [id]), cut(c), at, placed.lane)
 }
@@ -361,13 +364,7 @@ export function setTransition(p: Project, id: Id, duration: number): Project {
     const { transition: _t, ...rest } = a
     return withStory(p, p.storyline.map(x => x.id === id ? rest : x))
   }
-  if (!b || a.kind === 'gap' || b.kind === 'gap') return p
-  const spare = (c: Clip, side: 'before' | 'after') => {
-    const total = localFrames(p, c)
-    if (total === Infinity) return Infinity
-    return side === 'before' ? c.start : total - c.start - c.duration
-  }
-  const half = Math.floor(Math.min(duration / 2, spare(a, 'after'), spare(b, 'before'), a.duration / 2, b.duration / 2))
+  const half = dissolveHalf(p, a, b, duration)
   if (half < 1) return p
   return withStory(p, p.storyline.map(x => x.id === id ? { ...x, transition: { kind: 'cross-dissolve', duration: half * 2 } } : x))
 }
@@ -387,13 +384,6 @@ export function addDissolve(p: Project, id: Id, duration: number): { project: Pr
   if (after > 0) q = trimClip(q, a.id, 'end', -after)
   if (before > 0) q = trimClip(q, b.id, 'start', before)
   return { project: setTransition(q, id, half * 2), trimmed: q !== p }
-}
-
-/** After an edit left less spare source: the longest dissolve that still fits, or none. */
-export const refit = (p: Project, id: Id, duration: number): Project => {
-  const q = setTransition(p, id, duration)
-  // Unchanged means there is no room at all.
-  return q === p ? setTransition(p, id, 0) : q
 }
 
 export function addMarker(p: Project, frame: number, name = 'Marker'): Project {
