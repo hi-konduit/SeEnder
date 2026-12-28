@@ -79,7 +79,7 @@ try {
   await press(' ')
   const meter = await app.run(`let most = 0
     for (let i = 0; i < 50; i++) {
-      for (const bar of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - parseFloat(bar.style.clipPath.replace('inset(', '').split(' ')[1]))
+      for (const bar of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - parseFloat(bar.style.backgroundSize || '100'))
       await new Promise(r => setTimeout(r, 30))
     }
     return { most, at: window.editor.getState().playhead }`)

@@ -111,7 +111,8 @@ function Meter({ player }: { player: RefObject<Player | null> }) {
         held[i] = Math.max(rate ? now[i] ?? 0 : 0, held[i] * 0.92)
         const db = held[i] > 0 ? 20 * Math.log10(held[i]) : METER_FLOOR
         const part = Math.max(0, Math.min(1, 1 - db / METER_FLOOR))
-        ;(bar.firstElementChild as HTMLElement).style.clipPath = `inset(0 ${(1 - part) * 100}% 0 0)`
+        // Only painted, not cut: another cut, 60 times a second, has the browser work out the layers of the whole page each time.
+        ;(bar.firstElementChild as HTMLElement).style.backgroundSize = `${(1 - part) * 100}% 100%, 100% 100%`
         if (part > 0) quiet = false
       })
       if (rate || !quiet) raf = requestAnimationFrame(draw)

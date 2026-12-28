@@ -25,6 +25,10 @@ export interface ClipViewProps {
   /** The painted part of the clip: pixels from its left edge, and how wide. */
   from: number
   span: number
+  /** The same for its picture and waveform, at the zoom those are painted at. */
+  paintPpf: number
+  paintFrom: number
+  paintSpan: number
   selected: boolean
   dragged: boolean
   edge: 'start' | 'end' | null
@@ -53,8 +57,11 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
   const inner = h - top - 2
   const waveH = !sound ? 0 : picture ? Math.round(inner * 0.34) : inner
   const filmH = picture ? inner - waveH : 0
+  const stretch = p.ppf / p.paintPpf
+  // In a few pixels there is no picture to see, only work: a long film seen whole has hundreds of such clips.
+  const narrow = w < 14
   const cls = ['tl-clip', `tl-${kind}`, p.selected && 'sel', p.dragged && 'dragged', !clip.enabled && 'off',
-    p.rollStart && 'roll-start', p.rollEnd && 'roll-end', p.slips && 'slips', p.edge && `edge-${p.edge}`, p.limit && `limit-${p.limit}`, w < 14 && 'narrow'].filter(Boolean).join(' ')
+    p.rollStart && 'roll-start', p.rollEnd && 'roll-end', p.slips && 'slips', p.edge && `edge-${p.edge}`, p.limit && `limit-${p.limit}`, narrow && 'narrow'].filter(Boolean).join(' ')
   return (
     <div className={cls} data-id={clip.id} style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: w, height: h }}>
       {bar > 0 && <SpeedBar clip={clip} w={w} ppf={p.ppf} />}
@@ -64,11 +71,11 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
           {clip.name}
         </div>
       )}
-      {asset && p.span >= 1 && (filmH > 0 || waveH > 0) && (
-        <Strips asset={asset} start={clip.start} retime={clip.retime} top={top} volumeDb={clip.volumeDb} fps={p.fps} ppf={p.ppf} from={p.from} span={p.span} filmH={filmH} waveH={waveH} />
+      {asset && !narrow && p.paintSpan >= 1 && (filmH > 0 || waveH > 0) && (
+        <Strips asset={asset} start={clip.start} retime={clip.retime} top={top} volumeDb={clip.volumeDb} fps={p.fps} ppf={p.paintPpf} from={p.paintFrom} span={p.paintSpan} stretch={stretch} filmH={filmH} waveH={waveH} />
       )}
-      {compound && p.span >= 1 && filmH > 0 && (
-        <CompoundFilm clip={clip} compounds={compound.compounds} assets={compound.assets} project={compound} top={top} ppf={p.ppf} from={p.from} span={p.span} filmH={filmH} />
+      {compound && !narrow && p.paintSpan >= 1 && filmH > 0 && (
+        <CompoundFilm clip={clip} compounds={compound.compounds} assets={compound.assets} project={compound} top={top} ppf={p.paintPpf} from={p.paintFrom} span={p.paintSpan} stretch={stretch} filmH={filmH} />
       )}
       {clip.kind !== 'gap' && w >= 30 && (
         <>
@@ -108,20 +115,26 @@ function useRedraw() {
   return { version, redraw }
 }
 
-interface StripProps { asset: Asset; start: number; retime?: Retime; top: number; volumeDb: number; fps: Rational; ppf: number; from: number; span: number; filmH: number; waveH: number }
+/** A clean canvas. Setting a canvas's size makes a new picture in memory, so that only happens when the size changes. */
+function clean(canvas: HTMLCanvasElement, width: number, height: number) {
+  const g = canvas.getContext('2d')!
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height }
+  else g.clearRect(0, 0, width, height)
+  return g
+}
 
-interface FilmProps { clip: Clip; compounds: Project['compounds']; assets: Project['assets']; project: Project; top: number; ppf: number; from: number; span: number; filmH: number }
+interface StripProps { asset: Asset; start: number; retime?: Retime; top: number; volumeDb: number; fps: Rational; ppf: number; from: number; span: number; stretch: number; filmH: number; waveH: number }
+
+interface FilmProps { clip: Clip; compounds: Project['compounds']; assets: Project['assets']; project: Project; top: number; ppf: number; from: number; span: number; stretch: number; filmH: number }
 
 /** The filmstrip of a compound clip: what is on top inside it, in tiles of the film's own shape. */
-const CompoundFilm = memo(function CompoundFilm({ clip, project, top, ppf, from, span, filmH }: FilmProps) {
+const CompoundFilm = memo(function CompoundFilm({ clip, project, top, ppf, from, span, stretch, filmH }: FilmProps) {
   const film = useRef<HTMLCanvasElement>(null)
   const { version, redraw } = useRedraw()
   useLayoutEffect(() => {
     const canvas = film.current!
     const dpr = window.devicePixelRatio || 1
-    canvas.width = Math.round(span * dpr)
-    canvas.height = Math.round(filmH * dpr)
-    const g = canvas.getContext('2d')!
+    const g = clean(canvas, Math.round(span * dpr), Math.round(filmH * dpr))
     const rate = fpsOf(project.settings.fps)
     const tile = filmH * (project.settings.width / project.settings.height)
     const inside = { ...project, storyline: project.compounds?.[clip.compoundId!]?.storyline ?? [] }
@@ -139,41 +152,37 @@ const CompoundFilm = memo(function CompoundFilm({ clip, project, top, ppf, from,
       g.drawImage(bitmap, (bitmap.width * (1 - part)) / 2, (bitmap.height * (1 - tall)) / 2, bitmap.width * part, bitmap.height * tall, x, 0, w, canvas.height)
     }
   }, [clip, project.compounds, project.assets, project.settings, ppf, from, span, filmH, version, redraw])
-  return <canvas ref={film} className="tl-film" style={{ left: from, top, width: span, height: filmH }} />
+  return <canvas ref={film} className="tl-film" style={{ left: from * stretch, top, width: span * stretch, height: filmH }} />
 }, (a, b) => (Object.keys(a) as (keyof FilmProps)[]).every(k => k === 'project' ? a.project.settings === b.project.settings : a[k] === b[k]))
 
-/** Filmstrip and waveform, painted on canvas at the screen's own resolution, only where the clip can be seen. */
-const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, ppf, from, span, filmH, waveH }: StripProps) {
-  const film = useRef<HTMLCanvasElement>(null)
-  const wave = useRef<HTMLCanvasElement>(null)
+/**
+ * Filmstrip and waveform, painted at the screen's own resolution, only where the clip can be seen. Both on one canvas:
+ * every canvas is a layer that the browser puts together again for each frame.
+ */
+const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, ppf, from, span, stretch, filmH, waveH }: StripProps) {
+  const canvas = useRef<HTMLCanvasElement>(null)
   const { version, redraw } = useRedraw()
 
   useLayoutEffect(() => {
     const rate = fpsOf(fps)
     const dpr = window.devicePixelRatio || 1
-    const prepare = (canvas: HTMLCanvasElement, height: number) => {
-      canvas.width = Math.round(span * dpr)
-      canvas.height = Math.round(height * dpr)
-      return canvas.getContext('2d')!
-    }
-    if (film.current && filmH > 0) {
-      const g = prepare(film.current, filmH)
+    const width = Math.round(span * dpr), split = Math.round(filmH * dpr), height = Math.round(waveH * dpr)
+    const g = clean(canvas.current!, width, split + height)
+    if (split > 0) {
       const tile = filmH * (asset.width && asset.height ? asset.width / asset.height : 16 / 9)
       for (let k = Math.floor(from / tile); k * tile < from + span; k++) {
         const source = sourceFrame({ start, retime } as Clip, (k * tile) / ppf)
         const seconds = asset.kind === 'image' ? 0 : Math.max(0, Math.min(source / rate, asset.seconds - 1 / rate))
-        const bitmap = thumbnailFor(asset, seconds, Math.round(filmH * dpr), redraw)
-        if (bitmap) g.drawImage(bitmap, Math.round((k * tile - from) * dpr), 0, Math.ceil(tile * dpr), film.current.height)
+        const bitmap = thumbnailFor(asset, seconds, split, redraw)
+        if (bitmap) g.drawImage(bitmap, Math.round((k * tile - from) * dpr), 0, Math.ceil(tile * dpr), split)
       }
     }
-    if (wave.current && waveH > 0) {
-      const g = prepare(wave.current, waveH)
+    if (height > 0) {
       const data = peaksFor(asset, redraw)
       // No data yet: the clip stays plain.
       if (!data) return
-      const { width, height } = wave.current
       g.fillStyle = 'rgba(0, 0, 0, 0.2)'
-      g.fillRect(0, 0, width, height)
+      g.fillRect(0, split, width, height)
       const gain = 10 ** (volumeDb / 20)
       const bucketsAt = (x: number) => (sourceTime(retime, start + (from + x / dpr) / ppf) / rate) * data.perSecond
       g.fillStyle = asset.kind === 'audio' ? 'rgba(141, 224, 180, 0.85)' : 'rgba(168, 199, 250, 0.8)'
@@ -187,15 +196,10 @@ const Strips = memo(function Strips({ asset, start, retime, top, volumeDb, fps, 
         let peak = 0
         for (let i = Math.max(0, a); i < b && i < data.data.length; i++) if (data.data[i] > peak) peak = data.data[i]
         const tall = Math.min(1, peak * gain) * height
-        if (tall > 0) g.fillRect(x, height - tall, 1, tall)
+        if (tall > 0) g.fillRect(x, split + height - tall, 1, tall)
       }
     }
   }, [asset, start, retime, volumeDb, fps, ppf, from, span, filmH, waveH, version, redraw])
 
-  return (
-    <>
-      {filmH > 0 && <canvas ref={film} className="tl-film" style={{ left: from, top, width: span, height: filmH }} />}
-      {waveH > 0 && <canvas ref={wave} className="tl-wave" style={{ left: from, top: top + filmH, width: span, height: waveH }} />}
-    </>
-  )
+  return <canvas ref={canvas} className={filmH > 0 ? 'tl-film' : 'tl-wave'} style={{ left: from * stretch, top, width: span * stretch, height: filmH + waveH }} />
 })

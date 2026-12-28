@@ -35,7 +35,11 @@ const thumbs = new Map<string, Entry<ImageBitmap>>()
 export const peaksFor = (a: Asset, ready: () => void) => cached(peaks, a.id, () => getPeaks(a), ready)
 
 export function thumbnailFor(a: Asset, seconds: number, height: number, ready: () => void): ImageBitmap | null {
-  const key = `${a.id}:${seconds.toFixed(3)}:${height}`
-  if (!thumbs.has(key) && thumbs.size >= MAX_THUMBS) thumbs.delete(thumbs.keys().next().value!)
+  // Pictures are made ten a second (getThumbnail): asked for any finer, the same one would be kept many times over.
+  const key = `${a.id}:${seconds.toFixed(1)}:${height}`
+  const known = thumbs.get(key)
+  // Used again: it goes to the back of the row, and what nobody looks at any more is dropped first.
+  if (known) { thumbs.delete(key); thumbs.set(key, known) }
+  else if (thumbs.size >= MAX_THUMBS) thumbs.delete(thumbs.keys().next().value!)
   return cached(thumbs, key, () => getThumbnail(a, seconds, height), ready)
 }

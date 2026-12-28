@@ -77,6 +77,7 @@ node tests/e2e/ender.mjs            # the assistant, with real footage
 node tests/e2e/full.mjs build         # a whole film with your own footage folder (SEENDER_PACK); the other stages are at the top of the file
 node tests/multiplayer/run.mjs      # three browsers in one shared project
 node tests/desktop/light-and-backup.mjs  # light copies and backup in the Linux app, against a pretend Drive
+node tests/e2e/perf.mjs            # how smooth the timeline is with 50 clips, and whether it keeps memory; see the top of the file
 node tests/desktop/run.mjs  # the real Linux app, driven by WebKitWebDriver; see the top of the file
 node tests/qa/haiku.mjs          # testers that are language models, or random mouse and keys (monkey-1); see the top of the file
 ```

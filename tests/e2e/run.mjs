@@ -280,7 +280,7 @@ async function desktop() {
   const loud = await page.evaluate(async () => {
     let most = 0
     for (let i = 0; i < 20; i++) {
-      for (const bar of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - Number(/0px ([\d.]+)%|0 ([\d.]+)%/.exec(bar.style.clipPath)?.slice(1).find(Boolean) ?? 100))
+      for (const bar of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - parseFloat(bar.style.backgroundSize || '100'))
       await new Promise(r => setTimeout(r, 25))
     }
     return most

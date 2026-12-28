@@ -39,6 +39,22 @@ interface Preview {
 
 interface Pointer { clientX: number; clientY: number }
 
+const REACH = 20_000
+const slides = new WeakMap<HTMLElement, Animation>()
+/**
+ * Puts a line at `x`. It is a stopped animation, wound to the right moment, because Chromium works out the layers of the whole
+ * page again for every new `transform`, but not for this. With many clips that took longer than a frame.
+ */
+function slide(el: HTMLElement, x: number) {
+  let line = slides.get(el)
+  if (!line) {
+    line = el.animate({ transform: [`translateX(${-REACH}px)`, `translateX(${REACH}px)`] }, { duration: 2 * REACH, fill: 'both' })
+    line.pause()
+    slides.set(el, line)
+  }
+  line.currentTime = Math.max(-REACH, Math.min(REACH, x)) + REACH
+}
+
 export function Timeline() {
   const project = useEditor(s => s.project)
   const selection = useEditor(s => s.selection)
@@ -62,6 +78,16 @@ export function Timeline() {
   const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const [edge, setEdgeState] = useState<Edge | null>(null)
   const [notice, setNotice] = useState('')
+  // The zoom the pictures and waveforms were painted at. While the zoom moves they are only stretched, which costs next to
+  // nothing; they are painted again when it rests, or when they would look too coarse or too squeezed.
+  const [painted, setPainted] = useState(ppf)
+  const sharp = ppf / painted > 2 || ppf / painted < 0.5 ? ppf : painted
+  if (sharp !== painted) setPainted(sharp)
+  useEffect(() => {
+    if (sharp === ppf) return
+    const t = setTimeout(() => setPainted(ppf), 120)
+    return () => clearTimeout(t)
+  }, [ppf, sharp])
   const [ghost, setGhost] = useState<{ name: string; w: number; h: number } | null>(null)
 
   const shown = preview?.project ?? project
@@ -85,12 +111,14 @@ export function Timeline() {
 
   // ---------------------------------------------------------------- things that move without rendering
 
+  /** Where the view stands, as last read. Reading it from the page makes the browser lay everything out, so moving a line must not. */
+  const seat = useRef({ left: 0, top: 0, width: 0 })
   const place = useCallback((el: HTMLElement | null, frame: number | null) => {
-    const sc = scroller.current
-    if (!el || !sc) return
-    const x = frame === null ? -10 : xOf(frame, useEditor.getState().pxPerFrame) - sc.scrollLeft
-    el.style.display = frame === null || x < -1 || x > sc.clientWidth ? 'none' : 'block'
-    el.style.transform = `translateX(${x}px)`
+    if (!el) return
+    const { left, width } = seat.current
+    const x = frame === null ? -10 : xOf(frame, useEditor.getState().pxPerFrame) - left
+    el.style.display = frame === null || x < -1 || x > width ? 'none' : 'block'
+    slide(el, x)
   }, [])
 
   /** Frame and clip under the pointer, snapped when snapping is on. */
@@ -110,12 +138,12 @@ export function Timeline() {
     const sc = scroller.current
     const cut = cutEl.current
     if (!sc || !cut) return
-    if (!e) { place(skimmerEl.current, null); cut.style.display = 'none'; return }
+    // The skimmer steps aside while something is being dragged.
+    if (!e || drag.current) { place(skimmerEl.current, null); cut.style.display = 'none'; return }
     const s = useEditor.getState()
     const { frame, raw, x, y, inRuler } = probe(e)
-    const blading = s.tool === 'blade' && !drag.current
-    // The skimmer steps aside while something is being dragged.
-    place(skimmerEl.current, blading || drag.current ? null : Math.round(raw))
+    const blading = s.tool === 'blade'
+    place(skimmerEl.current, blading ? null : Math.round(raw))
     const l = now.current.layout
     const under = blading && !inRuler && ops.placeAll(s.project).find(c => {
       const top = laneTop(l, c.lane)
@@ -123,20 +151,29 @@ export function Timeline() {
     })
     if (!under) { cut.style.display = 'none'; return }
     place(cut, frame)
-    cut.style.top = `${RULER_H + laneTop(l, under.lane) - sc.scrollTop}px`
+    cut.style.top = `${RULER_H + laneTop(l, under.lane) - seat.current.top}px`
     cut.style.height = `${laneHeight(under.lane)}px`
   }, [place, probe])
 
+  /** What the ruler shows now: it is only drawn again when that changes. */
+  const drawn = useRef<readonly unknown[]>([])
   const sync = useCallback(() => {
     const sc = scroller.current
     if (!sc) return
     const s = useEditor.getState()
+    // Read everything first, then write.
+    const left = sc.scrollLeft, width = sc.clientWidth, height = sc.clientHeight
+    seat.current = { left, top: sc.scrollTop, width }
+    const drawing = [width, left, s.pxPerFrame, s.project.settings.fps, s.project.markers, window.devicePixelRatio] as const
+    if (ruler.current && drawing.some((v, i) => v !== drawn.current[i])) {
+      drawn.current = drawing
+      drawRuler(ruler.current, width, RULER_H, left, s.pxPerFrame, s.project.settings.fps, s.project.markers)
+    }
+    drawHover()
     place(playheadEl.current, s.playhead)
     place(snapEl.current, snapFrame.current)
-    if (ruler.current) drawRuler(ruler.current, sc.clientWidth, RULER_H, sc.scrollLeft, s.pxPerFrame, s.project.settings.fps, s.project.markers)
-    drawHover()
-    const from = Math.floor(sc.scrollLeft / CHUNK) * CHUNK
-    setView(v => (v.from === from && v.width === sc.clientWidth && v.height === sc.clientHeight ? v : { from, width: sc.clientWidth, height: sc.clientHeight }))
+    const from = Math.floor(left / CHUNK) * CHUNK
+    setView(v => (v.from === from && v.width === width && v.height === height ? v : { from, width, height }))
   }, [place, drawHover])
 
   useLayoutEffect(() => {
@@ -147,17 +184,21 @@ export function Timeline() {
   useEffect(() => {
     const observer = new ResizeObserver(sync)
     // The ruler is a drawing: it needs a new one when its letters have arrived.
-    void document.fonts?.load("11px 'Google Sans Flex'").then(sync, () => {})
+    void document.fonts?.load("11px 'Google Sans Flex'").then(() => { drawn.current = []; sync() }, () => {})
     observer.observe(scroller.current!)
     return () => observer.disconnect()
   }, [sync])
 
   useEffect(() => useEditor.subscribe((s, old) => {
     if (s.playhead === old.playhead) return
-    const sc = scroller.current!
-    const x = xOf(s.playhead, s.pxPerFrame) - sc.scrollLeft
+    const { left, width } = seat.current
+    const x = xOf(s.playhead, s.pxPerFrame) - left
     // Turn the page when the playhead leaves the window.
-    if (!drag.current && (x < 0 || x > sc.clientWidth - 16)) sc.scrollLeft += s.rate < 0 || (!s.rate && x < 0) ? x - sc.clientWidth * 0.85 : x - sc.clientWidth * 0.1
+    if (!drag.current && (x < 0 || x > width - 16)) {
+      const sc = scroller.current!
+      sc.scrollLeft = left + (s.rate < 0 || (!s.rate && x < 0) ? x - width * 0.85 : x - width * 0.1)
+      seat.current.left = sc.scrollLeft
+    }
     place(playheadEl.current, s.playhead)
   }), [place])
 
@@ -691,6 +732,8 @@ export function Timeline() {
 
   const grades = useMemo(() => new Map(report.clips.map(c => [c.clipId, c])), [report.clips])
   const chosen = new Set(selection)
+  /** The storyline clip that comes after each one. */
+  const after = useMemo(() => new Map(shown.storyline.map((c, i) => [c.id, shown.storyline[i + 1]?.id])), [shown])
   const lo = view.from - CHUNK / 2
   const hi = view.from + view.width + CHUNK * 1.5
   const seen = placed.filter(c => xOf(c.at + c.clip.duration, ppf) >= lo && xOf(c.at, ppf) <= hi)
@@ -728,12 +771,14 @@ export function Timeline() {
               const x = xOf(c.at, ppf)
               const w = c.clip.duration * ppf
               const from = Math.max(0, Math.floor(lo - x))
+              const k = sharp / ppf
+              const paintFrom = Math.max(0, Math.floor((lo - x) * k))
               const g = grades.get(c.clip.id)
               const trimmed = preview?.trim?.id === c.clip.id ? preview.trim : null
               const trimming = tool === 'trim'
-              const next = shown.storyline[shown.storyline.findIndex(i => i.id === c.clip.id) + 1]?.id
+              const next = after.get(c.clip.id)
               // A rolled cut lights up on both of its sides, a slipped clip on both of its edges.
-              const chosenEdge = edge?.id === c.clip.id ? edge.edge : edge?.mode === 'roll' && shown.storyline[shown.storyline.findIndex(i => i.id === edge.id) + 1]?.id === c.clip.id ? 'start' : null
+              const chosenEdge = edge?.id === c.clip.id ? edge.edge : edge?.mode === 'roll' && after.get(edge.id) === c.clip.id ? 'start' : null
               const limit = trimmed?.limit ? trimmed.mode === 'slip' ? 'both' : trimmed.edge
                 : preview?.trim?.mode === 'roll' && preview.trim.limit && next !== c.clip.id && chosenEdge === 'start' ? 'start' : null
               const pick = picked?.id === c.clip.id ? picked : null
@@ -742,6 +787,7 @@ export function Timeline() {
                   project={c.clip.kind === 'compound' ? shown : undefined}
                   fps={shown.settings.fps} lane={c.lane} x={x} y={laneTop(layout, c.lane)} w={w} h={laneHeight(c.lane)} ppf={ppf}
                   from={from} span={Math.max(0, Math.ceil(Math.min(w, hi - x)) - from)}
+                  paintPpf={sharp} paintFrom={paintFrom} paintSpan={Math.max(0, Math.ceil(Math.min(c.clip.duration * sharp, (hi - x) * k)) - paintFrom)}
                   selected={chosen.has(c.clip.id)} dragged={!!preview?.ids.includes(c.clip.id)}
                   edge={chosenEdge} limit={limit} slips={trimming && canSlip(shown, c.clip)}
                   rollStart={trimming && !!cutAt(shown, c.clip.id, 'start')} rollEnd={trimming && !!cutAt(shown, c.clip.id, 'end')}

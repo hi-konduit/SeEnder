@@ -25,7 +25,7 @@
 .viewer-end { flex: 1 1 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .viewer-meter { display: grid; gap: 3px; width: 72px; min-width: 24px; }
 .viewer-meter span { height: 5px; background: var(--hover); border-radius: 3px; overflow: hidden; }
-.viewer-meter i { display: block; height: 100%; background: linear-gradient(90deg, #6dd58c 0 70%, #fdd663 86%, #f2766b 96%); clip-path: inset(0 100% 0 0); }
+.viewer-meter i { display: block; height: 100%; background: linear-gradient(var(--hover), var(--hover)) right / 100% 100% no-repeat, linear-gradient(90deg, #6dd58c 0 70%, #fdd663 86%, #f2766b 96%); }
 @media (max-width: 599px) { .viewer-bar { padding: 4px 6px; } .viewer-stage { margin: 6px 6px 0; } }
 @container (max-width: 560px) { .viewer-bar { gap: 2px; } .viewer-transport { gap: 0; } .viewer-timecode { font-size: 14px; margin-left: 4px; } .viewer-meter { width: 28px; } .viewer-length { display: none; } .viewer-bar .viewer-light { padding: 0 9px; } }
 /* A phone: smaller, but every control stays. */
