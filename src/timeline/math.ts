@@ -1,8 +1,9 @@
 /** The timeline's arithmetic: where things are, where a drag lands, what snaps. No DOM, so it is all tested. */
-import { rollEdit, slipClip } from '../core/craft'
+import { rollEdit, setKey, slipClip } from '../core/craft'
 import * as ops from '../core/ops'
 import { localFrames } from '../core/retime'
-import type { Clip, Id, Project, StoryItem } from '../core/types'
+import type { Clip, Id, KeyProp, Project, StoryItem } from '../core/types'
+import { MAX_DB, MIN_DB, moveKeys } from '../ui/controls'
 
 /** Empty pixels before frame 0. */
 export const PAD = 12
@@ -185,6 +186,33 @@ export function trimSnapPoints(p: Project, id: Id, edge: 'start' | 'end'): numbe
     for (const item of p.storyline.slice(i + 1)) moving.push(item.id, ...item.connected.map(c => c.id))
   }
   return ops.snapPoints(p, moving)
+}
+
+// ---------------------------------------------------------------- keyframes and volume
+// These give an edit, not a project: it is done on the film as it is when the drag ends, because in a room someone else may
+// have changed the same clip meanwhile. `was` is the clip as it was when the drag began.
+
+export const louder = (db: number, by: number) => Math.max(MIN_DB, Math.min(MAX_DB, Math.round((db + by) * 10) / 10))
+
+/** Drag a keyframe from frame `from` of the clip to `to`; on the volume line also to a `level`. */
+export const keyDrag = (was: Clip, props: KeyProp[], from: number, to: number, level?: number) => (p: Project): Project => {
+  const clip = ops.findPlaced(p, was.id)?.clip
+  if (!clip) return p
+  // Frames are counted from the clip's first one, which a trim moves.
+  const by = was.start - clip.start
+  const there = Math.max(0, Math.min(clip.duration - 1, to + by))
+  const moved = moveKeys(p, was.id, props, from + by, there)
+  return level === undefined ? moved : setKey(moved, was.id, 'volumeDb', there, level)
+}
+
+/** Drag the volume line by so many dB. With keyframes the whole line moves, so its shape stays. */
+export const volumeDrag = (was: Clip, by: number) => (p: Project): Project => {
+  const clip = ops.findPlaced(p, was.id)?.clip
+  if (!clip) return p
+  const keys = clip.keys?.volumeDb
+  return ops.updateClip(p, was.id, keys
+    ? { keys: { ...clip.keys, volumeDb: keys.map(k => ({ ...k, value: louder(k.value, by) })) } }
+    : { volumeDb: louder(was.keys?.volumeDb ? clip.volumeDb : was.volumeDb, by) })
 }
 
 // ---------------------------------------------------------------- playhead keys

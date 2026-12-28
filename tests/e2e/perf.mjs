@@ -7,6 +7,7 @@
  * SEENDER_ROUNDS how often the memory part repeats its work (default 8).
  * SEENDER_PERF   folder for <name>.json and <name>.png (default: a temporary one).
  * SEENDER_PROFILE=1  also list the functions that took the most time in each part.
+ * SEENDER_TRACE=1    also list what the browser itself spent its time on (style, layers, painting), on the page's own thread.
  * SEENDER_APP    a folder with the built app: made when it is empty, used as it is when not. To compare two versions, run them in turns.
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
@@ -81,7 +82,9 @@ try {
     const p = window.editor.getState().project, hung = p.storyline.flatMap(i => i.connected)
     return { clips: p.storyline.length + hung.length, tracks: new Set(hung.map(c => c.lane)).size + 1, frames: p.storyline.reduce((n, c) => n + c.duration, 0) }
   })
-  console.log(`film: ${film.clips} clips on ${film.tracks} tracks, ${film.frames} frames; processor slowed ${slow} times`)
+  // Other programs spoil the numbers: a round that began on a busy computer does not count.
+  results.load = os.loadavg()[0]
+  console.log(`film: ${film.clips} clips on ${film.tracks} tracks, ${film.frames} frames; processor slowed ${slow} times; load of the computer ${results.load.toFixed(1)}`)
   results.film = film
   await page.keyboard.press('Shift+Z')
   await wait(4000) // Pictures, waveforms and measurements come in.
@@ -106,6 +109,7 @@ try {
     await wait(300)
     await page.evaluate(() => Object.assign(window.perf, { gaps: [], long: [], pictures: 0, on: true }))
     if (process.env.SEENDER_PROFILE) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.start') }
+    if (process.env.SEENDER_TRACE) await browser.startTracing(page, { categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'cc', '__metadata'] })
     const a = await metrics()
     await run()
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
@@ -114,6 +118,15 @@ try {
       const { profile } = await cdp.send('Profiler.stop'), own = new Map(), nodes = new Map(profile.nodes.map(n => [n.id, n]))
       profile.samples.forEach((id, i) => { const c = nodes.get(id).callFrame, key = `${c.functionName || '(nameless)'}:${c.lineNumber}`; own.set(key, (own.get(key) ?? 0) + profile.timeDeltas[i] / 1000) })
       console.log([...own].filter(([k]) => !k.startsWith('(idle)')).sort((x, y) => y[1] - x[1]).slice(0, 14).map(([k, v]) => `      ${(v / steps).toFixed(2)} ms  ${k}`).join('\n'))
+    }
+    if (process.env.SEENDER_TRACE) {
+      const events = JSON.parse((await browser.stopTracing()).toString()).traceEvents, own = new Map()
+      const threads = new Map(events.filter(e => e.name === 'thread_name').map(e => [`${e.pid}:${e.tid}`, e.args.name]))
+      for (const e of events) if (e.ph === 'X' && e.dur) {
+        const key = `${threads.get(`${e.pid}:${e.tid}`) ?? '?'} / ${e.name}`, o = own.get(key) ?? { ms: 0, n: 0 }
+        own.set(key, { ms: o.ms + e.dur / 1000, n: o.n + 1 })
+      }
+      console.log([...own].sort((x, y) => y[1].ms - x[1].ms).slice(0, 45).map(([k, o]) => `      ${(o.ms / steps).toFixed(2).padStart(7)} ms  ${String(o.n).padStart(6)} x  ${k}`).join('\n'))
     }
     const { gaps, long, pictures } = await page.evaluate(() => { window.perf.on = false; return window.perf })
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })

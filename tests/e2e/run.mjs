@@ -3,7 +3,7 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
- * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, phone touch).
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, phone touch, light copies).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
 import { execFileSync } from 'node:child_process'
@@ -116,6 +116,118 @@ async function filmstripRetry() {
   for (let i = 0; i < 40 && !filled.every(x => x >= 99); i++) { await page.waitForTimeout(500); filled = await strips(page) }
   await page.screenshot({ path: path.join(out, 'film-2-after.png') })
   check('filmstrip: failed pictures are asked for again until there are no holes', filled.length === videos.length && filled.every(x => x >= 99), `${filled.join(' ')} % full`)
+  await context.close()
+}
+
+/** While the zoom moves the drawn clips are only stretched: they must stand where they belong all the time, and be sharp at rest. */
+async function zooming() {
+  const { context, page, problems } = await openPage(1440, 900)
+  const shot = name => page.screenshot({ path: path.join(out, `${name}.png`) })
+  await importMedia(page, media)
+  // Ten rounds of the videos, with a title and a sound on some of them.
+  await page.evaluate(async sound => {
+    const ops = await import('/src/core/ops.ts'), { getState } = window.editor
+    getState().edit(p => {
+      const all = Object.values(p.assets), films = all.filter(a => a.hasVideo)
+      for (let i = 0; i < 24; i++) p = ops.appendClips(p, [ops.clipFromAsset(p, films[i % films.length], 0, 20 + 7 * (i % 4))])
+      for (let i = 0; i < 6; i++) p = ops.connectClip(p, ops.titleClip(p, `T${i}`, {}, 1), 25 + i * 110)
+      return ops.connectClip(p, ops.clipFromAsset(p, all.find(a => a.name === sound), 0, 90), 40)
+    })
+  }, path.basename(sound))
+  await page.keyboard.press('Shift+Z')
+  await page.waitForTimeout(800)
+  /** The largest distance between where a clip in view stands and where the zoom says it should, in pixels; and clips that are missing. */
+  const off = () => page.evaluate(async () => {
+    const ops = await import('/src/core/ops.ts'), s = window.editor.getState(), sc = document.querySelector('.tl-scroll'), r = sc.getBoundingClientRect()
+    let worst = 0, missing = 0, seen = 0
+    for (const c of ops.placeAll(s.project)) {
+      const left = r.left - sc.scrollLeft + 12 + c.at * s.pxPerFrame, right = left + c.clip.duration * s.pxPerFrame
+      if (right < r.left || left > r.right) continue
+      seen++
+      const b = document.querySelector(`[data-id="${c.clip.id}"]`)?.getBoundingClientRect()
+      if (b) worst = Math.max(worst, Math.abs(b.left - left), Math.abs(b.right - right)); else missing++
+    }
+    return { worst, missing, seen, stretched: !!document.querySelector('.tl-drawn').style.transform }
+  })
+  const area = await page.locator('.tl-scroll').boundingBox(), story = area.y + await page.evaluate(() => parseFloat(document.querySelector('.tl-lane0').style.top)) + 38
+  const steps = [], wrong = []
+  await page.keyboard.down('Control')
+  // In and out again, each time around another place, and past both ends.
+  for (const [n, at, by] of [[30, 0.3, -20], [16, 0.8, 30], [20, 0.5, -60], [40, 0.95, 45], [14, 0.05, -35]]) {
+    await page.mouse.move(area.x + area.width * at, story)
+    for (let i = 0; i < n; i++) {
+      await page.mouse.wheel(0, by)
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+      const o = await off()
+      steps.push(o)
+      // Drawn on whole pixels, so half a pixel off, and twice that when stretched to the limit.
+      if (o.worst > 1.1 || o.missing) wrong.push(`${by} step ${i}: ${JSON.stringify(o)}`)
+      if (n === 30 && i === 9) await shot('zoom-1-moving-in')
+      if (n === 16 && i === 5) await shot('zoom-2-moving-out')
+    }
+  }
+  check('zoom: every clip in view is there and stands where it belongs, at every step', !wrong.length, wrong.slice(0, 3).join(' | ') || `${steps.length} steps, worst ${Math.max(...steps.map(x => x.worst)).toFixed(2)} px`)
+  check('zoom: the test really caught stretched clips', steps.filter(x => x.stretched).length > 20, steps.filter(x => x.stretched).length)
+  await page.keyboard.up('Control')
+  await page.keyboard.press('Shift+Z')
+  await page.waitForTimeout(600)
+  // A click in the middle of a zoom takes the clip under the pointer.
+  await page.mouse.move(area.x + area.width * 0.5, story)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -40)
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await page.keyboard.up('Control')
+  const under = await page.evaluate(async x => {
+    const ops = await import('/src/core/ops.ts'), s = window.editor.getState(), sc = document.querySelector('.tl-scroll')
+    const frame = (x - sc.getBoundingClientRect().left + sc.scrollLeft - 12) / s.pxPerFrame
+    return ops.placeAll(s.project).find(c => c.lane === 0 && c.at <= frame && frame < c.at + c.clip.duration).clip.id
+  }, area.x + area.width * 0.5)
+  const { stretched } = await off()
+  await page.mouse.click(area.x + area.width * 0.5, story)
+  check('zoom: a click while it moves takes the clip under the pointer', stretched && (await state(page)).selection[0] === under, `stretched ${stretched}`)
+  let filled = []
+  for (let i = 0; i < 40 && !(filled.length && filled.every(x => x >= 99)); i++) { await page.waitForTimeout(500); filled = await strips(page) }
+  const rest = await off()
+  const sharp = await page.evaluate(() => [...document.querySelectorAll('.tl-clip canvas')].every(c => Math.abs(c.width / devicePixelRatio - c.getBoundingClientRect().width) <= 1))
+  check('zoom: at rest nothing is stretched and every strip is sharp and full', !rest.stretched && rest.worst < 0.6 && sharp && filled.every(x => x >= 99), JSON.stringify({ ...rest, sharp, filled: Math.min(...filled) }))
+  await shot('zoom-3-rest')
+
+  // A long film seen whole: clips do not slide, and a storyline drag still lands on the cut under the pointer.
+  await page.evaluate(async () => {
+    const ops = await import('/src/core/ops.ts')
+    window.editor.getState().edit(p => { const film = Object.values(p.assets).find(a => a.hasVideo); for (let i = 0; i < 200; i++) p = ops.appendClips(p, [{ ...ops.clipFromAsset(p, film, 0, 30), name: `N${i}` }]); return p })
+  })
+  await page.keyboard.press('Shift+Z')
+  await page.waitForTimeout(600)
+  // Every pixel across the slivers is a clip or a gap, none is a blur of both. Clips used to keep a blurred drawing from before.
+  const line = path.join(temp, 'slivers.png')
+  await page.screenshot({ path: line, clip: { x: 30, y: Math.round(story), width: 1300, height: 1 } })
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', line, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']), colours = new Map()
+  for (let i = 0; i < raw.length; i += 3) { const c = raw.readUIntBE(i, 3); colours.set(c, (colours.get(c) ?? 0) + 1) }
+  const blurred = [...colours.values()].sort((a, b) => b - a).slice(2).reduce((n, x) => n + x, 0)
+  check('long film: the slivers are sharp', blurred <= 12, `${blurred} of 1300 pixels blurred`)
+  const before = await state(page), who = before.clips[100], target = before.clips[180]
+  const from = await page.locator(`.tl-scroll [data-id="${who.id}"]`).boundingBox(), to = await page.locator(`.tl-scroll [data-id="${target.id}"]`).boundingBox()
+  await page.mouse.move(from.x + from.width / 2, story)
+  await page.mouse.down()
+  await page.mouse.move(to.x + 1, story, { steps: 12 })
+  await page.waitForTimeout(200)
+  await shot('zoom-4-long-film-drag')
+  const live = await page.evaluate(() => ({ previewing: !!document.querySelector('.timeline.previewing'), sliding: !!document.querySelector('.timeline.sliding') }))
+  const ghost = await page.locator('.tl-ghost').boundingBox()
+  check('drag: the box with the name is under the pointer', Math.abs(ghost.x - (to.x + 1 - from.width / 2)) < 1.5 && Math.abs(ghost.y + ghost.height / 2 - story) < 2, JSON.stringify(ghost))
+  // Over a lane the clip itself follows the pointer, back in the storyline the box is there again.
+  await page.mouse.move(to.x + 1, story - 80, { steps: 4 })
+  await page.waitForTimeout(150)
+  const hidden = await page.locator('.tl-ghost').evaluate(el => getComputedStyle(el).visibility)
+  await page.mouse.move(to.x + 1, story, { steps: 4 })
+  await page.waitForTimeout(150)
+  const back = await page.locator('.tl-ghost').boundingBox()
+  check('drag: the box hides over a lane and comes back in its place', hidden === 'hidden' && Math.abs(back.x - ghost.x) < 1 && Math.abs(back.y - ghost.y) < 1, `${hidden} ${JSON.stringify(back)}`)
+  await page.mouse.up()
+  const after = await state(page), index = after.clips.findIndex(c => c.id === who.id)
+  check('long film: a dragged storyline clip lands before the clip under the pointer', live.previewing && !live.sliding && after.clips[index + 1].id === target.id && after.total === before.total, `100 to ${index}, ${JSON.stringify(live)}`)
+  check('zoom: no errors on the page', !problems.length, problems.join(' | '))
   await context.close()
 }
 
@@ -1123,6 +1235,7 @@ try {
   await run('controls 390', controlsNarrow)
   await run('filmstrip', filmstripRetry)
   await run('looks', looks)
+  await run('zooming', zooming)
   await run('phone touch', phoneTouch)
   await run('light copies', lightCopies)
 } finally {

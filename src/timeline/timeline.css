@@ -16,6 +16,8 @@
 .tl-ruler { flex: none; width: 100%; display: block; background: #191a1b; cursor: default; }
 .tl-scroll { flex: 1; min-height: 0; overflow: auto; }
 .tl-content { position: relative; overflow: hidden; }
+/* Stretched while the zoom moves, from frame 0, which stands 12 px in. */
+.tl-drawn { position: absolute; inset: 0; transform-origin: 12px 0; }
 .tl-lane0 { position: absolute; left: 0; right: 0; background: #1a1b1c; }
 .tl-empty { position: absolute; left: 12px; display: grid; place-items: center; color: var(--dim); border: 1.5px dashed var(--edge); border-radius: 12px; }
 
@@ -35,13 +37,17 @@
 .tl-clip.limit-end::after { box-shadow: inset -5px 0 0 var(--blunder), inset 0 0 0 1px var(--blunder); }
 .tl-name { height: 14px; padding: 0 8px; font-size: 11px; font-weight: 500; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-clip.narrow .tl-name { display: none; }
+.tl-clip.narrow:not(.sel, .dragged, .edge-start, .edge-end, .limit-start, .limit-end)::after { content: none; }
+.tl-clip.narrow { overflow: visible; border-radius: 0; z-index: 0; }
 .tl-clip:has(.tl-badge):not(:has(.tl-speed)) .tl-name { padding-right: 19px; }
 .tl-film, .tl-wave { position: absolute; display: block; pointer-events: none; }
-.previewing:not(.trimming) .tl-clip { transition: transform 0.16s ease-out; }
-.previewing:not(.trimming) .tl-link { transition: transform 0.16s ease-out; }
+.sliding .tl-clip { transition: transform 0.16s ease-out; }
+.sliding .tl-link { transition: transform 0.16s ease-out; }
 
 /* While clips slide, the thing under the pointer stays the same, so a drop from the browser is not lost. */
 .previewing .tl-content > * { pointer-events: none; }
+/* On top of everything during a drag, so the browser finds what is under the pointer without asking every clip. */
+.tl-shield { position: absolute; inset: 0; }
 
 /* Edges are grips. */
 .tl-grip { position: absolute; top: 0; bottom: 0; width: min(7px, 33%); z-index: 1; cursor: ew-resize; }

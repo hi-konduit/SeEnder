@@ -244,6 +244,61 @@ try {
   check('undo in A takes back A\'s trim', list.find(c => c.id === mine.id).duration > trimmed)
   check('and not B\'s move', list.find(c => c.id === theirs.id).offset === moved && moved !== theirs.offset, `${theirs.offset} then ${moved}`)
 
+  // ---------------------------------------------------------------- a drag in A while B changes the same clip
+  /** Edits from craft.ts, as the inspector makes them. `edits`: the function and what comes after the clip's id. */
+  const craft = (p, id, ...edits) => p.page.evaluate(async ([id, edits]) => {
+    const all = await import('/src/core/craft.ts')
+    window.editor.getState().edit(q => edits.reduce((q, [name, ...args]) => all[name](q, id, ...args), q))
+  }, [id, edits])
+  const same = async p => (await clips(p)).find(c => c.id === mine.id)
+  const keysOf = (c, prop) => (c.keys?.[prop] ?? []).map(k => [k.at - c.start, k.value])
+  /** Hold a drag in A, let B work, and let go once A has what B did. */
+  const during = async (from, to, work, arrived) => {
+    await a.page.mouse.move(...from)
+    await a.page.mouse.down()
+    await a.page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, { steps: 4 })
+    await work()
+    await until('what B does arrives in A during A\'s drag', async () => arrived(await same(a)))
+    check('and A is still dragging', await a.page.locator('.timeline.previewing').count() === 1)
+    await a.page.mouse.move(...to, { steps: 4 })
+    await shoot('6-drag-in-A', a, b)
+    await a.page.mouse.up()
+    await inStep('after the drag both are the same', [a, b])
+    return same(b)
+  }
+  await craft(a, mine.id, ['setKey', 'scale', 8, 1.5], ['setKey', 'volumeDb', 5, -10], ['setKey', 'volumeDb', 20, -10])
+  await inStep('A sets keyframes on the clip', [a, b])
+  await a.page.evaluate(id => window.editor.getState().select([id]), mine.id)
+  const line = a.page.getByTestId('volume-line')
+  await line.waitFor()
+  /** A place on the volume line in A, by frame. */
+  const onLine = async frame => {
+    const zoom = await ppf(a), svg = await line.boundingBox()
+    const points = (await line.locator('.seen').getAttribute('points')).split(' ').map(x => x.split(',').map(Number))
+    const [x, y] = points.reduce((best, q) => Math.abs(q[0] - frame * zoom) < Math.abs(best[0] - frame * zoom) ? q : best)
+    return [svg.x + x, svg.y + y]
+  }
+  const before = await same(a)
+  const grab = await onLine(12)
+  let both = await during(grab, [grab[0], grab[1] - 12], async () => {
+    await craft(b, mine.id, ['setKey', 'volumeDb', 28, -20], ['setKey', 'scale', 14, 2])
+    await drag(b, mine.id, -6, 'end')
+  }, c => c.duration < before.duration && keysOf(c, 'scale').length === 2)
+  check('the volume line is 6 dB up in both, with the keyframe B put on it', isDeepStrictEqual(keysOf(both, 'volumeDb'), [[5, -4], [20, -4], [28, -14]]), JSON.stringify(keysOf(both, 'volumeDb')))
+  check('B\'s size keyframe and B\'s trim are still there', isDeepStrictEqual(keysOf(both, 'scale'), [[8, 1.5], [14, 2]]) && both.duration < before.duration, `${before.duration} then ${both.duration}`)
+
+  const diamond = await a.page.locator(`.tl-clip[data-id="${mine.id}"] .tl-key[data-volume][data-key="20"]`).boundingBox()
+  const at = [diamond.x + diamond.width / 2, diamond.y + diamond.height / 2]
+  both = await during(at, [at[0] + 4 * await ppf(a), at[1] + 8], () => craft(b, mine.id, ['setKey', 'volumeDb', 5, -1], ['removeKey', 'scale', 14]),
+    c => keysOf(c, 'scale').length === 1 && keysOf(c, 'volumeDb')[0][1] === -1)
+  check('A\'s keyframe moved, and the one B changed is as B left it', isDeepStrictEqual(keysOf(both, 'volumeDb'), [[5, -1], [24, -8], [28, -14]]), JSON.stringify(keysOf(both, 'volumeDb')))
+  check('the size keyframe B removed stays removed', isDeepStrictEqual(keysOf(both, 'scale'), [[8, 1.5]]), JSON.stringify(keysOf(both, 'scale')))
+  await a.page.keyboard.press('Control+z')
+  await inStep('after A undoes the drag both are the same', [a, b])
+  both = await same(b)
+  check('undo takes back A\'s drag and nothing of B', isDeepStrictEqual(keysOf(both, 'volumeDb'), [[5, -1], [20, -4], [28, -14]]) && keysOf(both, 'scale').length === 1, JSON.stringify(both.keys))
+  await a.page.evaluate(() => window.editor.getState().select([]))
+
   // ---------------------------------------------------------------- offline and back
   setCut(true)
   await until('B says it is offline', () => b.page.getByText('Offline, will catch up').isVisible())

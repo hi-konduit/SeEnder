@@ -9,8 +9,15 @@ import { peaksFor, thumbnailFor } from './media'
 
 const NAME_H = 14
 export const BAR_H = 12
+/** Narrower than this a clip shows no picture: there is nothing to see, only work. */
+const NARROW = 14
+
+/** Where a thing stands. A transform can slide, but the browser sorts every one of them again at each move: hundreds of them are slow. */
+export const at = (x: number, y: number, fixed: boolean) => (fixed ? { left: x, top: y } : { transform: `translate(${x}px, ${y}px)` })
 
 export interface ClipViewProps {
+  /** Very many clips are in view. */
+  crowded: boolean
   clip: Clip
   asset?: Asset
   /** For a compound clip: the project its picture is found in. */
@@ -58,24 +65,30 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
   const waveH = !sound ? 0 : picture ? Math.round(inner * 0.34) : inner
   const filmH = picture ? inner - waveH : 0
   const stretch = p.ppf / p.paintPpf
-  // In a few pixels there is no picture to see, only work: a long film seen whole has hundreds of such clips.
-  const narrow = w < 14
+  // While the zoom moves, a strip that was painted wide enough stays as it is.
+  const strip = useRef({ ppf: 0, from: 0, span: 0 })
+  const s = strip.current
+  if (stretch === 1 || s.ppf !== p.paintPpf || p.paintFrom < s.from || p.paintFrom + p.paintSpan > s.from + s.span) strip.current = { ppf: p.paintPpf, from: p.paintFrom, span: p.paintSpan }
+  const { from, span } = strip.current
+  const narrow = w < NARROW
+  // A sliver among hundreds: only its colour. Its edges can still be dragged, they are found by where the pointer is.
+  const bare = narrow && p.crowded
   const cls = ['tl-clip', `tl-${kind}`, p.selected && 'sel', p.dragged && 'dragged', !clip.enabled && 'off',
     p.rollStart && 'roll-start', p.rollEnd && 'roll-end', p.slips && 'slips', p.edge && `edge-${p.edge}`, p.limit && `limit-${p.limit}`, narrow && 'narrow'].filter(Boolean).join(' ')
   return (
-    <div className={cls} data-id={clip.id} style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: w, height: h }}>
+    <div className={cls} data-id={clip.id} style={{ ...at(p.x, p.y, narrow || p.crowded), width: w, height: h }}>
       {bar > 0 && <SpeedBar clip={clip} w={w} ppf={p.ppf} />}
-      {named && (
+      {named && !bare && (
         <div className="tl-name" title={clip.name}>
           {clip.kind === 'compound' && <svg viewBox="0 0 12 12" width="10" height="10" aria-label="Compound clip"><path d="M1 3.500h7.500V11H1zM3.500 3.500V1H11v7.500H8.500" fill="none" stroke="currentColor" strokeWidth="1.2" /></svg>}
           {clip.name}
         </div>
       )}
       {asset && !narrow && p.paintSpan >= 1 && (filmH > 0 || waveH > 0) && (
-        <Strips asset={asset} start={clip.start} retime={clip.retime} top={top} volumeDb={clip.volumeDb} fps={p.fps} ppf={p.paintPpf} from={p.paintFrom} span={p.paintSpan} stretch={stretch} filmH={filmH} waveH={waveH} />
+        <Strips asset={asset} start={clip.start} retime={clip.retime} top={top} volumeDb={clip.volumeDb} fps={p.fps} ppf={p.paintPpf} from={from} span={span} stretch={stretch} filmH={filmH} waveH={waveH} />
       )}
       {compound && !narrow && p.paintSpan >= 1 && filmH > 0 && (
-        <CompoundFilm clip={clip} compounds={compound.compounds} assets={compound.assets} project={compound} top={top} ppf={p.paintPpf} from={p.paintFrom} span={p.paintSpan} stretch={stretch} filmH={filmH} />
+        <CompoundFilm clip={clip} compounds={compound.compounds} assets={compound.assets} project={compound} top={top} ppf={p.paintPpf} from={from} span={span} stretch={stretch} filmH={filmH} />
       )}
       {clip.kind !== 'gap' && w >= 30 && (
         <>
@@ -94,8 +107,7 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
         <KeyLayer clip={clip} ppf={p.ppf} from={p.from} span={p.span} filmBottom={filmH > 0 ? top + filmH : 0}
           waveTop={top + filmH} waveH={waveH} pickedAt={p.pickedAt} pickedVolume={p.pickedVolume} />
       )}
-      <i className="tl-grip start" />
-      <i className="tl-grip end" />
+      {!bare && <><i className="tl-grip start" /><i className="tl-grip end" /></>}
     </div>
   )
 })
