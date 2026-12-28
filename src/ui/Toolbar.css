@@ -48,6 +48,8 @@
 @media (max-width: 599px) {
   .toolbar { flex-wrap: wrap; gap: 4px; padding: 6px 0; position: relative; }
   .tb-right { display: contents; }
+  /* A phone has no keyboard, and the row of tools is full. */
+  .toolbar .tb-keys { display: none; }
   .project-name { order: 1; flex: 1 1 60px; min-width: 0; font-size: 16px; }
   .save-state { order: 2; }
   .save-state.error-text { order: 8; flex: 1 0 100%; max-width: none; height: auto; white-space: normal; }

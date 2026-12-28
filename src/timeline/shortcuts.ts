@@ -109,6 +109,7 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
       deleteSelection(e.shiftKey)
       cmd.setEdge(null)
       return true
+    case '?': useUi.setState({ dialog: 'shortcuts' }); return true
     case 'Escape': s.select([]); cmd.setEdge(null); useControls.setState({ key: null }); return true
     case ',': case '<': case '.': case '>': {
       const by = (key === ',' || key === '<' ? -1 : 1) * (e.shiftKey ? 10 : 1)
@@ -128,6 +129,10 @@ export function useShortcuts(cmd: Commands) {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typing(e.target)) return
+      // The keys belong to the window that is open, or Escape and Delete would reach the clips behind it.
+      const { dialog } = useUi.getState()
+      if (dialog === 'shortcuts' && e.key === '?') { useUi.setState({ dialog: null }); e.preventDefault() }
+      if (dialog) return
       // A drag owns the keyboard: only snapping may change under it (Escape is taken by the drag itself).
       if (cmd.dragging()) {
         if (e.key.toLowerCase() === 'n') useEditor.getState().toggleSnapping()
@@ -137,7 +142,7 @@ export function useShortcuts(cmd: Commands) {
       if (handleKey(e, cmd)) e.preventDefault()
     }
     // A focused button would otherwise be pressed again when Space comes up.
-    const up = (e: KeyboardEvent) => { if (e.key === ' ' && !typing(e.target)) e.preventDefault() }
+    const up = (e: KeyboardEvent) => { if (e.key === ' ' && !typing(e.target) && !useUi.getState().dialog) e.preventDefault() }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }

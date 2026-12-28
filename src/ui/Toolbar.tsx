@@ -42,6 +42,7 @@ export function Toolbar() {
         {saved ? 'Saved' : saveError ? `Not saved: ${saveError}` : 'Saving…'}
       </span>
       <div className="tb-group tb-right">
+        <button className="icon-btn tb-keys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => openDialog('shortcuts')}><Icon name="keyboard" label="Keyboard shortcuts" /></button>
         <BackupButton />
         <EnderButton />
         <button className="btn quiet tool" aria-label="Import Final Cut XML" onClick={() => openDialog('xml-import')} title="Open a Final Cut Pro .fcpxml file">

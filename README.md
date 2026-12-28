@@ -67,6 +67,8 @@ The live web editor is the `dist/` folder, published from the `gh-pages` branch.
 | N, M | Snapping; marker |
 | Shift+Z, Ctrl/Cmd + and − | Fit the timeline; zoom |
 | Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z | Undo, redo |
+| Ctrl/Cmd+A, Escape | Select everything, nothing |
+| ? | Show all of these in the editor |
 
 ## Tests
 

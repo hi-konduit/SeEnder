@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import type { Id, Project } from '../core/types'
 import type { KindFilter, Marks } from './logic'
 
-export type Dialog = 'movie' | 'xml-export' | 'xml-import' | 'backup' | 'unused' | null
+export type Dialog = 'movie' | 'xml-export' | 'xml-import' | 'backup' | 'unused' | 'shortcuts' | null
 
 interface UiState {
   /** The project exactly as the platform last stored it. Equal to the open project when everything is saved. */
