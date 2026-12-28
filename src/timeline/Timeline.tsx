@@ -898,7 +898,6 @@ export function Timeline() {
     )
   }, [placed, shown, after, layout, drawn, crowded, preview, tool, edges, picked, selection, grades])
 
-  const ground = Math.max(0, drawn.lo)
   return (
     <section className={`timeline tool-${tool}${preview ? ' previewing' : ''}${preview && !preview.trim && !crowded ? ' sliding' : ''}${preview?.trim ? ' trimming' : ''}`}>
       <Header onZoom={zoomTo} onFit={fit} least={duration ? (view.width - PAD - 40) / duration : null} notice={setNotice} />
@@ -911,11 +910,8 @@ export function Timeline() {
           onPointerMove={e => { hover.current = { clientX: e.clientX, clientY: e.clientY }; drawHover() }}
           onPointerLeave={() => { if (!drag.current) { hover.current = null; drawHover() } }}>
           <div className="tl-content" style={{ width: contentW, height: layout.height }}>
-            <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
-            <div className="tl-drawn" style={moving ? { contentVisibility: 'hidden' } : undefined}>
-              <div className="tl-ground" style={{ left: ground, width: Math.min(contentW, drawn.hi) - ground }}>
-                <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
-              </div>
+            <div className={`tl-drawn${crowded ? ' crowded' : ''}`} style={moving ? { contentVisibility: 'hidden' } : undefined}>
+              <div className="tl-lane0" style={{ top: layout.storyTop, height: STORY_H }} />
               {clips}
             </div>
             {!shown.storyline.length && <div className="tl-empty" style={{ top: layout.storyTop, height: STORY_H, width: view.width - PAD * 2 }}>Drag media here</div>}
