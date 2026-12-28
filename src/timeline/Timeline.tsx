@@ -784,7 +784,8 @@ export function Timeline() {
             {seen.map(c => {
               // Whole pixels: sharp edges. Between two pixels an edge is a blur, which the browser sometimes kept when the clip was sharp again.
               const x = Math.round(xOf(c.at, ppf))
-              const w = Math.max(1, Math.round(xOf(c.at + c.clip.duration, ppf)) - x)
+              // In a trim the clips behind it only move along: a width that flickers by a pixel would paint each of them again.
+              const w = Math.max(1, preview?.trim && !crowded ? Math.round(c.clip.duration * ppf) : Math.round(xOf(c.at + c.clip.duration, ppf)) - x)
               const from = Math.max(0, Math.floor(lo - x))
               const k = sharp / ppf
               const paintFrom = Math.max(0, Math.floor((lo - x) * k))

@@ -192,6 +192,27 @@ async function zooming() {
   check('zoom: at rest nothing is stretched and every strip is sharp and full', !rest.stretched && rest.worst < 0.6 && sharp && filled.every(x => x >= 99), JSON.stringify({ ...rest, sharp, filled: Math.min(...filled) }))
   await shot('zoom-3-rest')
 
+  // The clips behind a trim only move along: the same width at every step, or each of them is painted again at each step.
+  await page.keyboard.press('Shift+Z')
+  await page.waitForTimeout(600)
+  const [cut, next] = (await state(page)).clips.slice(3), box = await page.locator(`.tl-scroll [data-id="${cut.id}"]`).boundingBox()
+  const widths = () => page.evaluate(id => Object.fromEntries([...document.querySelectorAll('.tl-clip')].filter(el => el.dataset.id !== id).map(el => [el.dataset.id, el.style.width])), cut.id)
+  const seen = [], places = []
+  await page.mouse.move(box.x + box.width - 3, story)
+  await page.mouse.down()
+  for (let i = 1; i <= 30; i++) {
+    await page.mouse.move(box.x + box.width - 3 - i, story)
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    if (await page.evaluate(() => !!document.querySelector('.timeline.trimming'))) { seen.push(await widths()); places.push(await page.locator(`.tl-scroll [data-id="${next.id}"]`).boundingBox().then(b => b.x)) }
+  }
+  await shot('zoom-5-trim')
+  const flicker = seen.length ? Object.keys(seen[0]).filter(id => seen.some(x => x[id] !== seen[0][id])) : []
+  check('trim: the clips behind it move along without changing width', seen.length > 10 && new Set(places).size > 5 && !flicker.length, `${seen.length} steps, ${new Set(places).size} places, ${flicker.length} clips changed`)
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  const settled = await off()
+  check('trim: at rest every clip stands where it belongs', settled.worst < 0.6 && !settled.missing, JSON.stringify(settled))
+
   // A long film seen whole: clips do not slide, and a storyline drag still lands on the cut under the pointer.
   await page.evaluate(async () => {
     const ops = await import('/src/core/ops.ts')
