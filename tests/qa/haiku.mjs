@@ -197,8 +197,9 @@ async function after(who, mission, found) {
   })
   if (!history.same) found.push(`undo ${history.n} times and redo: the project is not the same`)
   const xml = await page.evaluate(async () => {
-    const { exportFcpxml, importFcpxml } = await import('/src/fcpxml/index.ts'), { placeAll } = await import('/src/core/ops.ts')
-    const shape = p => placeAll(p).map(c => `${c.lane} ${c.at}+${c.clip.duration} ${c.clip.kind}`).sort()
+    const { exportFcpxml, importFcpxml } = await import('/src/fcpxml/index.ts'), { placeAll, projectDuration } = await import('/src/core/ops.ts')
+    // Gaps may grow: the import lays one under clips that hang past the end, and says so. The film itself must be the same.
+    const shape = p => [`${projectDuration(p)} frames`, ...placeAll(p).filter(c => c.clip.kind !== 'gap').map(c => `${c.lane} ${c.at}+${c.clip.duration} ${c.clip.kind}`).sort()]
     try { const p = window.editor.getState().project, a = shape(p), b = shape(importFcpxml(exportFcpxml(p).xml).project); return JSON.stringify(a) === JSON.stringify(b) ? '' : `XML changed places: ${a.filter(x => !b.includes(x))} became ${b.filter(x => !a.includes(x))}` } catch (e) { return `XML failed: ${e.message}` }
   })
   if (xml) found.push(xml)
@@ -209,10 +210,22 @@ async function after(who, mission, found) {
   if (plain(again.storyline) !== plain(made.storyline)) found.push(`after a reload the timeline is not the same: ${made.storyline.length} clips became ${again.storyline.length}`)
   if (!mission.movie) return {}
   await page.getByRole('button', { name: 'Share: export movie' }).click()
-  const download = page.waitForEvent('download', { timeout: 200_000 })
+  // A long film on a busy computer is slow, not broken. It is stuck when the window says the same thing for a whole minute.
+  let done = null
+  page.once('download', d => { done = d })
   await page.getByRole('button', { name: 'Export', exact: true }).click()
   const movie = path.join(out, `${mission.name}.mp4`)
-  await (await download).saveAs(movie)
+  for (let said = '', since = Date.now(); !done;) {
+    await page.waitForTimeout(500)
+    const now = await page.getByRole('dialog').innerText().catch(() => '')
+    if (now !== said) { said = now; since = Date.now() }
+    if (Date.now() - since < 60_000) continue
+    fs.writeFileSync(path.join(out, `${mission.name}-stuck.json`), JSON.stringify(made))
+    await page.screenshot({ path: path.join(out, `${mission.name}-stuck.png`) })
+    found.push(`the export stood still for a minute at: ${said.replace(/\s+/g, ' ').slice(-200)}`)
+    return {}
+  }
+  await done.saveAs(movie)
   const total = await page.evaluate(async () => (await import('/src/core/ops.ts')).projectDuration(window.editor.getState().project))
   const v = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_packets', '-show_streams', '-of', 'json', movie])).streams
   const frames = +v.find(s => s.codec_type === 'video').nb_read_packets
