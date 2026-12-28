@@ -139,7 +139,12 @@ export function analyzeAsset(a: Asset): Promise<AssetAnalysis> {
 
 // ---------------------------------------------------------------- thumbnails
 
+/** Pictures of one file that wait for a decoder, by the moment they show. */
+interface Wanted { asset: Asset; height: number; at: Map<number, ((b: ImageBitmap | null) => void)> }
+const wanted = new Map<string, Wanted>()
 const thumbQueue = queue(2, true)
+/** Pictures made in one go. Few, so that what is asked for next does not wait long. */
+const RUN = 12
 const thumbs = new Map<string, Promise<ImageBitmap | null>>()
 const KEPT = 600
 
@@ -153,7 +158,7 @@ export function getThumbnail(a: Asset, seconds: number, height: number): Promise
     // Keep what is used; drop what has not been asked for in the longest time.
     thumbs.delete(key)
   } else {
-    found = thumbQueue(() => makeThumbnail(a, time, h)).catch(() => null)
+    found = ask(a, time, h)
     void found.then(b => { if (!b) thumbs.delete(key) })
   }
   thumbs.set(key, found)
@@ -161,24 +166,55 @@ export function getThumbnail(a: Asset, seconds: number, height: number): Promise
   return found
 }
 
-async function makeThumbnail(a: Asset, seconds: number, height: number) {
-  const width = Math.max(1, Math.round((height * (a.width ?? 16)) / (a.height ?? 9)))
-  const canvas = new OffscreenCanvas(width, height)
+function ask(asset: Asset, time: number, height: number): Promise<ImageBitmap | null> {
+  const key = `${asset.id}x${height}`
+  return new Promise(done => {
+    let w = wanted.get(key)
+    if (!w) wanted.set(key, (w = { asset, height, at: new Map() }))
+    w.at.set(time, done)
+    // One job for each picture, but a job makes all it can: those after it mostly find nothing left to do.
+    void thumbQueue(() => makeSome(key))
+  })
+}
+
+/**
+ * A run of pictures of one file, in the order of the film: the decoder then goes through each part once. Starting it again
+ * at the key frame for every single picture took the Linux app many seconds.
+ */
+async function makeSome(key: string) {
+  const w = wanted.get(key)
+  if (!w) return
+  const { asset, height } = w
+  const times = [...w.at.keys()].sort((a, b) => a - b).slice(0, RUN)
+  const waiting = new Map(times.map(t => [t, w.at.get(t)!]))
+  for (const t of times) w.at.delete(t)
+  if (!w.at.size) wanted.delete(key)
+  const give = (t: number, b: ImageBitmap | null) => { waiting.get(t)?.(b); waiting.delete(t) }
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round((height * (asset.width ?? 16)) / (asset.height ?? 9))), height)
   const ctx = canvas.getContext('2d')!
-  if (a.kind === 'image') {
-    const bitmap = await image(a)
-    if (!bitmap) return null
-    ctx.drawImage(bitmap, 0, 0, width, height)
-  } else {
-    const s = await source(a)
-    if (!s?.video) return null
+  try {
+    if (asset.kind === 'image') {
+      const bitmap = await image(asset)
+      if (bitmap) ctx.drawImage(bitmap, 0, 0, canvas.width, height)
+      for (const t of times) give(t, bitmap && canvas.transferToImageBitmap())
+      return
+    }
+    const s = await source(asset)
+    if (!s?.video) return
     const sink = new VideoSampleSink(s.video)
-    const sample = (await sink.getSample(s.origin + seconds)) ?? (await sink.getSample(await s.video.getFirstTimestamp()))
-    if (!sample) return null
-    const exact = await exactFrame(sample)
-    ;(exact ?? sample).draw(ctx, 0, 0, width, height)
-    exact?.close()
-    sample.close()
-  }
-  return canvas.transferToImageBitmap()
+    let k = 0
+    for await (const found of sink.samplesAtTimestamps(times.map(t => s.origin + t))) {
+      const t = times[k++]
+      const sample = found ?? (await sink.getSample(await s.video.getFirstTimestamp()))
+      if (!sample) { give(t, null); continue }
+      // One picture that fails must not take the others with it.
+      try {
+        const exact = await exactFrame(sample)
+        ctx.clearRect(0, 0, canvas.width, height)
+        ;(exact ?? sample).draw(ctx, 0, 0, canvas.width, height)
+        exact?.close()
+        give(t, canvas.transferToImageBitmap())
+      } catch { give(t, null) } finally { sample.close() }
+    }
+  } catch { /* A file that cannot be read gives no pictures; the timeline asks again later. */ } finally { for (const t of [...waiting.keys()]) give(t, null) }
 }

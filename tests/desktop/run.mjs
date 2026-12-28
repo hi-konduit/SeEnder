@@ -70,6 +70,12 @@ try {
   await until('a picture in the viewer', bright)
   check('the viewer shows a picture', true)
   await until('a score', `return /^[+-]\\d/.test(document.querySelector('.evalbar')?.innerText.trim() ?? '')`, 60_000)
+  // Each small picture was once decoded from its key frame again: three clips took over ten seconds here.
+  const pictures = Date.now()
+  await app.run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', code: 'KeyZ', shiftKey: true, bubbles: true }))`)
+  await until('the small pictures in the clips', `const strips = [...document.querySelectorAll('.tl-clip canvas.tl-film')].filter(c => c.width)
+    return strips.length > 0 && strips.every(c => { const d = c.getContext('2d').getImageData(0, 4, c.width, 1).data; for (let x = 4; x < c.width; x += 8) if (!d[x * 4 + 3]) return false; return true })`, 30_000)
+  check('every clip is full of small pictures', Date.now() - pictures < 6000, `after ${((Date.now() - pictures) / 1000).toFixed(1)} s`)
   await wait(2500)
   await app.shot(path.join(out, 'desktop-editor.png'))
 
