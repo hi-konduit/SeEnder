@@ -105,12 +105,6 @@ function useRedraw() {
     alive.current = true
     return () => { alive.current = false; cancelAnimationFrame(queued.current); queued.current = 0 }
   }, [])
-  // Data that is not there yet is asked for again a few times; after that the next edit, zoom or scroll asks.
-  useEffect(() => {
-    if (version > 5) return
-    const t = setTimeout(() => setVersion(v => v + 1), 2500)
-    return () => clearTimeout(t)
-  }, [version])
   return { version, redraw }
 }
 

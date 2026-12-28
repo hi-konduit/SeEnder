@@ -4,6 +4,8 @@ import type { Asset } from '../core/types'
 import { getPeaks, getThumbnail } from '../media'
 
 const RETRY_MS = 2000
+/** Loads in a row before it gives up; the next edit, zoom or scroll starts again. */
+const TRIES = 6
 const MAX_THUMBS = 600
 
 interface Entry<T> { value: T | null; pending: Promise<void> | null; failedAt: number }
@@ -13,14 +15,17 @@ function cached<T>(map: Map<string, Entry<T>>, key: string, load: () => Promise<
   if (!e) map.set(key, (e = { value: null, pending: null, failedAt: 0 }))
   if (e.value) return e.value
   const entry = e
-  if (!entry.pending && Date.now() - entry.failedAt >= RETRY_MS) {
-    entry.pending = (async () => {
+  // The retry lives here, not in the painter: a failed load must never leave a hole that nobody asks about again.
+  entry.pending ??= (async () => {
+    for (let n = 0; n < TRIES && !entry.value; n++) {
+      const wait = entry.failedAt + RETRY_MS - Date.now()
+      if (wait > 0) await new Promise(r => setTimeout(r, wait))
       try { entry.value = await load() } catch { entry.value = null }
       if (!entry.value) entry.failedAt = Date.now()
-      entry.pending = null
-    })()
-  }
-  entry.pending?.then(() => { if (entry.value) ready() })
+    }
+    entry.pending = null
+  })()
+  void entry.pending.then(() => { if (entry.value) ready() })
   return null
 }
 
