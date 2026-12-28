@@ -114,6 +114,19 @@ describe('keys', () => {
   })
 })
 
+describe('room for the lanes', () => {
+  it('moves the storyline up when the sounds below need the space, and never over the lane above', () => {
+    const { p, a } = film()
+    let q = p
+    for (const lane of [-1, -2, -3]) q = ops.connectClip(q, ops.clipFromAsset(p, p.assets[ops.findPlaced(p, a)!.clip.assetId!], 0, 20), 200, lane)
+    const l = m.layoutFor(q, 300)
+    expect(l.storyTop).toBeLessThan(m.layoutFor(p, 300).storyTop)
+    expect(l.storyTop).toBeGreaterThanOrEqual(m.UP_H + 4)
+    expect(l.height).toBe(300)
+    expect(m.laneTop(l, -3) + m.laneHeight(-3)).toBeLessThanOrEqual(300)
+  })
+})
+
 describe('clipboard', () => {
   it('inserts at the playhead, sound staying connected', () => {
     const { p, a, s } = film()

@@ -18,12 +18,13 @@ export const frameAt = (x: number, ppf: number) => (x - PAD) / ppf
 
 export interface Layout { storyTop: number; height: number }
 
-/** The storyline sits in the middle, with room for one more lane on each side than is in use. */
+/** The storyline sits in the middle, with room for one more lane on each side than is in use. It moves up when the lanes below it need the space. */
 export function layoutFor(p: Project, viewHeight: number): Layout {
   let up = 0, down = 0
   for (const i of p.storyline) for (const c of i.connected) { up = Math.max(up, c.lane); down = Math.max(down, -c.lane) }
-  const storyTop = Math.max((up + 1) * UP_H + 4, Math.floor((viewHeight - STORY_H) / 2))
-  return { storyTop, height: Math.max(viewHeight, storyTop + STORY_H + (down + 1) * DOWN_H + 4) }
+  const above = (up + 1) * UP_H + 4, below = (down + 1) * DOWN_H + 4
+  const storyTop = Math.max(above, Math.min(Math.floor((viewHeight - STORY_H) / 2), viewHeight - STORY_H - below))
+  return { storyTop, height: Math.max(viewHeight, storyTop + STORY_H + below) }
 }
 
 export const laneTop = (l: Layout, lane: number) =>
