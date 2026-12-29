@@ -131,6 +131,14 @@ try {
     await agree(movie, name, frame)
 
   await click('Close')
+  // The save window answers with one path for everything: the picture is copied away before the XML takes its place.
+  await app.run(`window.editor.getState().seek(30)`)
+  await click('Save this frame as a picture (Shift+F)')
+  await until('the saved frame', `return /^Saved the frame/.test(document.querySelector('.notice')?.innerText ?? '')`)
+  const still = path.join(out, 'desktop-frame.png')
+  copyFileSync(target.xml, still)
+  const png = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', still])).streams[0]
+  check('the frame is saved as a full-size picture', png.codec_name === 'png' && png.width === film.settings.width && png.height === film.settings.height, `${png.codec_name} ${png.width}x${png.height}`)
   await click('Export Final Cut XML')
   await click('Save .fcpxml')
   await until('the XML', `return /^Saved as/.test(document.querySelector('[role=dialog] [role=status]')?.innerText ?? '')`)

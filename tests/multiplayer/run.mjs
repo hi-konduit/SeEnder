@@ -212,8 +212,15 @@ try {
   await a.page.mouse.click(ruler.x + 12 + 45 * await ppf(a), ruler.y + 6)
   await until('B sees A\'s playhead', () => b.page.locator('.co-playhead[data-peer="Ada"]').isVisible())
   await a.page.mouse.move(over.x + 40, over.y + 200)
-  await b.page.getByRole('button', { name: 'Go to Ada' }).click()
-  check('clicking an avatar jumps to their playhead', await b.page.evaluate(() => window.editor.getState().playhead) === await a.page.evaluate(() => window.editor.getState().playhead))
+  // Her line can be there before her newest place is: each try is a new click.
+  const placeOf = who => who.page.evaluate(() => window.editor.getState().playhead)
+  const tries = []
+  await until('clicking an avatar jumps to their playhead', async () => {
+    await b.page.getByRole('button', { name: 'Go to Ada' }).click()
+    tries.push(`${await placeOf(b)}/${await placeOf(a)}`)
+    return await placeOf(b) === await placeOf(a)
+  })
+  console.log(`     B/A after each click: ${tries.join(' ')}`)
   await b.page.mouse.move(over.x + over.width * 0.7, over.y + over.height * 0.5, { steps: 3 })
   await sleep(300)
   await shoot('1-together', a, b)
