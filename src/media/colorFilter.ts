@@ -44,7 +44,7 @@ function setUp() {
   const picture = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, picture)
   for (const side of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, side, gl.NEAREST)
-  return { canvas, gl, picture, size: gl.getUniformLocation(program, 'size'), cubes: new Map<Cube, WebGLTexture>() }
+  return { canvas, gl, picture, size: gl.getUniformLocation(program, 'size'), most: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, cubes: new Map<Cube, WebGLTexture>() }
 }
 
 let card: ReturnType<typeof setUp> | undefined
@@ -55,12 +55,12 @@ function onCard(source: OffscreenCanvas, cube: Cube): OffscreenCanvas | null {
   const { canvas, gl, picture, cubes } = card
   const { width, height } = source
   if (gl.isContextLost()) { card = undefined; return null }
-  if (Math.max(width, height) > gl.getParameter(gl.MAX_TEXTURE_SIZE)) return null
+  if (Math.max(width, height) > card.most) return null
 
   gl.activeTexture(gl.TEXTURE1)
-  let table = cubes.get(cube)
-  if (table) cubes.delete(cube)
-  gl.bindTexture(gl.TEXTURE_3D, table ?? (table = gl.createTexture()))
+  const known = cubes.get(cube), table = known ?? gl.createTexture()
+  if (known) cubes.delete(cube)
+  gl.bindTexture(gl.TEXTURE_3D, table)
   // Kept in order of last use.
   cubes.set(cube, table)
   if (cubes.size > CUBES_KEPT) {
@@ -68,7 +68,8 @@ function onCard(source: OffscreenCanvas, cube: Cube): OffscreenCanvas | null {
     gl.deleteTexture(texture)
     cubes.delete(old)
   }
-  if (!gl.getTexParameter(gl.TEXTURE_3D, gl.TEXTURE_IMMUTABLE_FORMAT)) {
+  // Never ask the card anything here: each answer waits until all its work is done, and this runs for every frame.
+  if (!known) {
     const n = cube.size
     gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGB16F, n, n, n)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
