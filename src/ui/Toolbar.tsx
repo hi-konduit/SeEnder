@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { statusText } from '../backup/logic'
 import { useBackup } from '../backup/state'
 import { Collab } from '../collab/Collab'
-import { changeName } from '../core/changes'
-import { useEditor } from '../core/store'
+import { stepName, useEditor } from '../core/store'
 import { EnderButton } from '../ender/EnderButton'
+import { goBack } from '../timeline/shortcuts'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
 import { Icon } from './icons'
 import { hideInspector, useNarrow, useUi } from './uiState'
@@ -14,14 +14,10 @@ import './Toolbar.css'
 /** Says what it would take back. Worked out when the pointer comes to it, not at every move of a drag. */
 function History({ name, label, can }: { name: 'undo' | 'redo'; label: string; can: boolean }) {
   const [what, setWhat] = useState<string | null>(null)
-  const look = () => {
-    const { project, past, future } = useEditor.getState()
-    const other = name === 'undo' ? past.at(-1) : future[0]
-    setWhat(other ? (name === 'undo' ? changeName(other, project) : changeName(project, other)) : null)
-  }
+  const look = () => setWhat(stepName(name === 'redo'))
   return (
     <button className="icon-btn" aria-label={label} title={can && what ? `${label}: ${what}` : label} disabled={!can}
-      onPointerEnter={look} onFocus={look} onClick={() => { useEditor.getState()[name](); look() }}><Icon name={name} label={label} /></button>
+      onPointerEnter={look} onFocus={look} onClick={() => { goBack(name === 'redo', hint => useUi.setState({ hint })); look() }}><Icon name={name} label={label} /></button>
   )
 }
 

@@ -13,6 +13,8 @@ interface UiState {
   saveError: string | null
   /** A message for the user, shown until they close it. */
   notice: string | null
+  /** A short word at the bottom of the timeline that goes away by itself. */
+  hint: string
   projects: { id: Id; name: string; saved: number }[]
   dialog: Dialog
   /** Files are being dragged over the window. */
@@ -39,7 +41,7 @@ const HIDDEN_KEY = 'seender.inspectorHidden'
 const wasHidden = () => { try { return localStorage.getItem(HIDDEN_KEY) === '1' } catch { return false } }
 
 export const useUi = create<UiState>(() => ({
-  saved: null, saveError: null, notice: null, projects: [], dialog: null, dropping: false,
+  saved: null, saveError: null, notice: null, hint: '', projects: [], dialog: null, dropping: false,
   browserTab: 'media', query: '', kind: 'all', selectedAsset: null, browserFocus: false, preview: null, skim: null, marks: {}, drawer: null, inspectorHidden: wasHidden(),
 }))
 

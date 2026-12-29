@@ -11,9 +11,10 @@ import { platform } from '../platform'
 import { notify } from '../ui/actions'
 import { adoptProject, flushSave } from '../ui/autosave'
 import { copies } from './copies'
-import { LOCAL, build, reuse, undoScope, write } from './doc'
+import { build, reuse, write } from './doc'
 import { REMOTE, connect } from './net'
 import { live, makeLink, memberships, useCollab, who, type Invite, type Membership, type Peer, type Presence, type Who } from './state'
+import { OwnUndo } from './undo'
 
 /** Cursors and playheads are told at most this often. */
 const TELL_MS = 50
@@ -21,7 +22,7 @@ const ANSWER_MS = 8000
 
 class Session {
   private project!: Project
-  private undo: Y.UndoManager
+  private undo: OwnUndo
   private awareness: Awareness
   private net!: ReturnType<typeof connect>
   private media!: ReturnType<typeof copies>
@@ -32,7 +33,7 @@ class Session {
   private attached = false
 
   constructor(public member: Membership, public doc: Y.Doc) {
-    this.undo = new Y.UndoManager(undoScope(doc), { trackedOrigins: new Set([LOCAL]), captureTimeout: Number.MAX_SAFE_INTEGER })
+    this.undo = new OwnUndo(doc)
     this.awareness = new Awareness(doc)
     this.awareness.setLocalState(null)
   }
@@ -60,17 +61,19 @@ class Session {
     this.project = editor.project
     setRoom({
       edit: (prev, next, merge) => {
-        if (!merge) this.undo.stopCapturing()
+        const before = this.undo.begin(merge)
         write(this.doc, prev, next)
         this.show(next)
+        this.undo.end(before, merge, prev, this.project)
       },
       add: (prev, next) => {
         for (const a of Object.values(next.assets)) if (a.path) this.member.paths[a.id] = a.path
         write(this.doc, prev, next, false)
         this.show(next)
       },
-      undo: () => { this.undo.undo(); this.show() },
-      redo: () => { this.undo.redo(); this.show() },
+      undo: () => { this.undo.go(false); this.show() },
+      redo: () => { this.undo.go(true); this.show() },
+      name: redo => this.undo.name(redo),
     })
 
     const changed = (_: Uint8Array, origin: unknown) => {
@@ -122,8 +125,8 @@ class Session {
   private put(project: Project) {
     this.project = project
     const s = useEditor.getState()
-    // The store only asks how many steps there are.
-    useEditor.setState({ ...settle(project, s), past: Array<Project>(this.undo.undoStack.length).fill(project), future: Array<Project>(this.undo.redoStack.length).fill(project) })
+    // The store only asks how many steps there are; their names come from the room.
+    useEditor.setState({ ...settle(project, s), past: Array<Project>(this.undo.undos).fill(project), future: Array<Project>(this.undo.redos).fill(project) })
   }
 
   private arrived(asset: Asset, light: boolean) {

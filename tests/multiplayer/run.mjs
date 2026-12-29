@@ -245,11 +245,68 @@ try {
   await drag(b, theirs.id, 40)
   await inStep('B moves the connected clip', [a, b])
   const moved = (await clips(a)).find(c => c.id === theirs.id).offset
+  const said = p => p.page.locator('.tl-notice').innerText()
+  const button = (p, name) => p.page.locator('.toolbar').getByRole('button', { name })
+  const title = async (p, name) => { await button(p, name).hover(); return button(p, name).getAttribute('title') }
+  const titles = [await title(a, 'Undo'), await title(b, 'Undo')]
+  check('each Undo button names its own person\'s last edit', titles.join() === 'Undo: trim,Undo: move', titles.join())
   await a.page.keyboard.press('Control+z')
+  let word = await said(a)
+  check('undo in A says trim, though B\'s move came later', word === 'Undo: trim', word)
   await inStep('after A\'s undo both are the same', [a, b])
   list = await clips(b)
   check('undo in A takes back A\'s trim', list.find(c => c.id === mine.id).duration > trimmed)
   check('and not B\'s move', list.find(c => c.id === theirs.id).offset === moved && moved !== theirs.offset, `${theirs.offset} then ${moved}`)
+
+  // ---------------------------------------------------------------- undo and redo have names, by key and by button
+  const press = async (p, name) => { await button(p, name).click(); return said(p) }
+  word = await press(a, 'Redo')
+  check('the Redo button in A says trim', word === 'Redo: trim' && await title(a, 'Undo') === 'Undo: trim', word)
+  await a.page.keyboard.press('Control+z')
+  await inStep('the trim is back out in both', [a, b])
+  const count = (await clips(a)).length
+  await a.page.evaluate(id => { const s = window.editor.getState(), c = s.project.storyline.findIndex(x => x.id === id); s.select([]); s.seek(s.project.storyline.slice(0, c).reduce((n, x) => n + x.duration, 0) + 20) }, mine.id)
+  await a.page.keyboard.press('Control+b')
+  await inStep('A\'s split arrives', [a, b])
+  check('A has split a clip', (await clips(a)).length > count)
+  await b.page.evaluate(id => window.editor.getState().select([id]), theirs.id)
+  await b.page.keyboard.press('Backspace')
+  await inStep('B\'s delete arrives', [a, b])
+  await a.page.keyboard.press('Control+z')
+  const [sayA, sayB] = [await said(a), await press(b, 'Undo')]
+  check('A takes back the split, B the delete', sayA === 'Undo: split' && /^Undo: delete (title|clip)$/.test(sayB), `${sayA} / ${sayB}`)
+  await title(a, 'Redo')
+  await shoot('7-undo-names', a, b)
+  await inStep('after both undos both are the same', [a, b])
+  check('both undos together leave the film as it was', (await clips(a)).length === count)
+
+  // B sets anew what A had set: A's Undo must not go on to an older edit it did not name.
+  const volume = (p, volumeDb) => p.page.evaluate(async ([id, volumeDb]) => {
+    const { updateClip } = await import('/src/core/ops.ts')
+    window.editor.getState().edit(q => updateClip(q, id, { volumeDb }))
+  }, [mine.id, volumeDb])
+  await volume(a, -6)
+  await inStep('A\'s volume arrives', [a, b])
+  await volume(b, -9)
+  await inStep('B\'s volume arrives', [a, b])
+  const kept = await project(a)
+  await b.page.waitForFunction(() => !document.querySelector('.tl-notice'))
+  await a.page.waitForFunction(() => !document.querySelector('.tl-notice'))
+  await a.page.setViewportSize({ width: 390, height: 844 })
+  await sleep(300)
+  word = await press(a, 'Undo')
+  check('A is told that B has changed it since, and nothing else is taken back', /^Undo: volume\. Nothing changed/.test(word) && isDeepStrictEqual(await project(a), kept), word)
+  await shoot('8-undo-overtaken-phone', a)
+  await b.page.setViewportSize({ width: 390, height: 844 })
+  await sleep(300)
+  word = await press(b, 'Undo')
+  check('on a phone the Undo button says what it took back', word === 'Undo: volume', word)
+  await shoot('9-undo-phone', b)
+  const wide = await b.page.locator('.tl-notice').evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth })
+  check('and the words fit on the screen', wide)
+  for (const p of [a, b]) await p.page.setViewportSize({ width: 1280, height: 800 })
+  await volume(b, 0)
+  await inStep('both are the same again', [a, b])
 
   // ---------------------------------------------------------------- a drag in A while B changes the same clip
   /** Edits from craft.ts, as the inspector makes them. `edits`: the function and what comes after the clip's id. */

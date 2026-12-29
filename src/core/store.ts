@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { changeName } from './changes'
 import { createProject, placeAll, projectDuration } from './ops'
 import type { Asset, Id, Project, ProjectSettings } from './types'
 
@@ -44,12 +45,22 @@ export interface Room {
   add(prev: Project, next: Project): void
   undo(): void
   redo(): void
+  /** What the next undo or redo is about. */
+  name(redo: boolean): string | null
 }
 let room: Room | null = null
 export const setRoom = (r: Room | null) => { room = r }
 
 /** Whether the drag in progress has made its undo step yet. Without one, a merged edit would hide in the step before it. */
 let stepOpen = false
+
+/** What the next undo or redo takes back or repeats, in a few words. In a room: your own last action. */
+export function stepName(redo: boolean): string | null {
+  if (room) return room.name(redo)
+  const { project, past, future } = useEditor.getState()
+  if (redo) return future.length ? changeName(project, future[0]) : null
+  return past.length ? changeName(past.at(-1)!, project) : null
+}
 
 export const settle = (p: Project, s: Pick<EditorState, 'selection' | 'playhead'>) => {
   const there = new Set(placeAll(p).map(c => c.clip.id))

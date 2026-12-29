@@ -1,8 +1,7 @@
 /** Final Cut's keys. Command on a Mac, Control everywhere else. */
 import { useEffect, type RefObject } from 'react'
-import { changeName } from '../core/changes'
 import * as ops from '../core/ops'
-import { useEditor } from '../core/store'
+import { stepName, useEditor } from '../core/store'
 import { fpsOf } from '../core/time'
 import type { Id } from '../core/types'
 import { saveFrame } from '../ui/actions'
@@ -54,14 +53,16 @@ export function toggleDissolve(notice: (text: string) => void) {
 }
 
 /** Undo or redo, and say what it was: the change may be out of sight. */
-function goBack(forward: boolean, notice: (text: string) => void) {
-  const s = useEditor.getState()
+export function goBack(forward: boolean, notice: (text: string) => void) {
+  const s = useEditor.getState(), what = forward ? 'Redo' : 'Undo'
+  if (!(forward ? s.future : s.past).length) return notice(`Nothing to ${what.toLowerCase()}`)
+  const name = stepName(forward)
   if (forward) s.redo()
   else s.undo()
-  const now = useEditor.getState().project
-  if (now === s.project) return notice(forward ? 'Nothing to redo' : 'Nothing to undo')
-  const name = forward ? changeName(s.project, now) : changeName(now, s.project)
-  if (name) notice(`${forward ? 'Redo' : 'Undo'}: ${name}`)
+  const said = name ? `${what}: ${name}` : what
+  // In a room the clip may be gone, or the same thing set anew by someone else.
+  if (useEditor.getState().project === s.project) notice(`${said}. Nothing changed: someone has edited this since`)
+  else if (name) notice(said)
 }
 
 /** Returns false for a key that is not ours, so the browser keeps it. */

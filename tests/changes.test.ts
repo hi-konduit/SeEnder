@@ -10,7 +10,7 @@ const film = (): Project => {
 }
 
 describe('changeName', () => {
-  const p = film(), [a, b] = p.storyline
+  const p: Project = { ...film(), assets: { a: { id: 'a', kind: 'image', name: 'a.png', seconds: 0, hasVideo: true, hasAudio: false, size: 1 } } }, [a, b] = p.storyline
   it.each<[string | null, Project]>([
     [null, p],
     ['split', ops.blade(p, 20)],
@@ -23,6 +23,7 @@ describe('changeName', () => {
     ['on or off', ops.updateClip(p, a.id, { enabled: false })],
     ['position', ops.updateClip(p, a.id, { transform: { ...a.transform, x: 0.2 } })],
     ['move', { ...p, storyline: [b, a, p.storyline[2]] }],
+    ['remove media', { ...p, assets: {} }],
     ['project name', { ...p, name: 'Other' }],
   ])('%s', (name, next) => expect(changeName(p, next)).toBe(name))
   it('reads an undo the right way round', () => {

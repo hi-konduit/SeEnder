@@ -54,6 +54,7 @@ export function changeName(from: Project, to: Project): string | null {
 
   if (to.markers.length !== from.markers.length) return to.markers.length > from.markers.length ? 'add marker' : 'delete marker'
   if (!same(from.markers, to.markers)) return 'marker'
+  if (Object.keys(from.assets).some(id => !to.assets[id])) return 'remove media'
   if (from.name !== to.name) return 'project name'
   if (!same(from.settings, to.settings)) return 'project settings'
   return null

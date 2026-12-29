@@ -14,6 +14,7 @@ import { Presence } from '../collab/Presence'
 import { useRetention } from '../retention'
 import { clipRate, localAt, MAX_DB, MIN_DB, speedLabel, VIDEO_PROPS } from '../ui/controls'
 import { useControls, type KeyPick } from '../ui/controlState'
+import { useUi } from '../ui/uiState'
 import { ClipMenu } from './ClipMenu'
 import { at, ClipView } from './ClipView'
 import { Header } from './Header'
@@ -67,6 +68,8 @@ const REST_MS = 120
 /** How fast a zoom glides: two thirds of the way in this time. */
 const GLIDE_MS = 40
 
+const setNotice = (hint: string) => useUi.setState({ hint })
+
 const drawAt = (ppf: number, from: number, width: number): Drawn => ({ ppf, lo: from - CHUNK / 2, hi: from + width + CHUNK * 1.5 })
 
 /** Whether what is drawn still serves a view of `from` to `to` in a film that ends at `end`, all in pixels at zoom `ppf`. */
@@ -93,7 +96,7 @@ export function Timeline() {
   const [view, setView] = useState({ width: 800, height: 260, from: 0 })
   const [preview, setPreviewState] = useState<Preview | null>(null)
   const [edge, setEdgeState] = useState<Edge | null>(null)
-  const [notice, setNotice] = useState('')
+  const notice = useUi(s => s.hint)
   const [ghost, setGhost] = useState<{ name: string; w: number; h: number } | null>(null)
 
   const shown = preview?.project ?? project
