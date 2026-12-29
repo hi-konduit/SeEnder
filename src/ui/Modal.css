@@ -21,3 +21,14 @@
   .modal-foot { padding: 10px 18px 18px; }
   .form-row { grid-template-columns: 88px minmax(0, 1fr); }
 }
+/* The export window: one press for the usual choices, and the question before a running export is stopped. */
+.export-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.export-presets button { display: grid; gap: 2px; align-content: start; padding: 10px 14px; border: 0; border-radius: 12px; background: var(--panel); text-align: left; cursor: pointer; transition: background 0.12s; }
+.export-presets button:hover:not(:disabled) { background: var(--hover); }
+.export-presets button:disabled { opacity: 0.5; cursor: default; }
+.export-presets b { font-size: 14px; font-weight: 500; }
+.export-presets span { font-size: 12px; color: var(--dim); }
+.export-presets button[aria-pressed='true'] { background: var(--chosen); color: var(--on-chosen); }
+.export-presets button[aria-pressed='true'] span { color: inherit; }
+.export-leave { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.export-leave span { flex: 1 1 160px; }

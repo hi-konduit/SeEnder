@@ -147,24 +147,6 @@ export function matchFirstVideo(p: Project, added: Asset[]): Project {
   return { ...p, settings: { ...p.settings, width: even(video.width!), height: even(video.height!), fps: rate ? rate.fps : fps } }
 }
 
-export const EXPORT_QUALITY = {
-  high: { label: 'High', videoBitrate: 12_000_000, audioBitrate: 256_000 },
-  medium: { label: 'Medium', videoBitrate: 6_000_000, audioBitrate: 160_000 },
-  low: { label: 'Low', videoBitrate: 3_000_000, audioBitrate: 128_000 },
-} as const
-
-/** The project's own size first, then the usual ones, without repeats. */
-export function exportSizes(p: Project): { width: number; height: number; label: string }[] {
-  const all = [
-    { width: p.settings.width, height: p.settings.height, label: `${p.settings.width} × ${p.settings.height} (project)` },
-    { width: 1920, height: 1080, label: '1920 × 1080' },
-    { width: 1280, height: 720, label: '1280 × 720' },
-    { width: 1080, height: 1920, label: '1080 × 1920' },
-    { width: 3840, height: 2160, label: '3840 × 2160' },
-  ]
-  return all.filter((s, i) => all.findIndex(o => o.width === s.width && o.height === s.height) === i)
-}
-
 /** `name`, or with the first free number after it: "Untitled", "Untitled 2", ... */
 export function uniqueName(name: string, taken: string[]): string {
   if (!taken.includes(name)) return name

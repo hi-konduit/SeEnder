@@ -3,7 +3,7 @@ import * as ops from '../src/core/ops'
 import type { Asset, Project } from '../src/core/types'
 import {
   adoptMedia, filterAssets, markIn, markOut, markedSpan, matchByName, safeFileName, skimFraction, skimFrame,
-  sizeText, exportSizes, matchFirstVideo, TITLE_PRESETS,
+  sizeText, matchFirstVideo, TITLE_PRESETS,
 } from '../src/ui/logic'
 
 const asset = (id: string, seconds: number, kind: Asset['kind'] = 'video', name = `${id}.mp4`): Asset =>
@@ -114,20 +114,13 @@ describe('adopting picked media', () => {
   })
 })
 
-describe('titles and export choices', () => {
+describe('titles and file names', () => {
   it('gives every title style a size and a colour', () => {
     for (const t of TITLE_PRESETS) {
       const s = t.style(1080)
       expect(s.size).toBeGreaterThan(20)
       expect(s.color).toMatch(/^#[0-9a-f]{6}$/i)
     }
-  })
-  it('offers the project size first and does not repeat sizes', () => {
-    const p = ops.createProject('t', FPS, 1920, 1080)
-    const sizes = exportSizes(p)
-    expect(sizes[0]).toMatchObject({ width: 1920, height: 1080 })
-    expect(sizes.filter(s => s.width === 1920 && s.height === 1080)).toHaveLength(1)
-    expect(exportSizes(ops.createProject('t', FPS, 1080, 1920))[0]).toMatchObject({ width: 1080, height: 1920 })
   })
   it('keeps file names that the systems accept', () => {
     expect(safeFileName('Trip: day 1/2?')).toBe('Trip- day 1-2-')

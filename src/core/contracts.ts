@@ -23,8 +23,10 @@ export interface ExportOptions {
   fps: Rational
   videoBitrate: number
   audioBitrate: number
+  /** The file must stay under this. The web export tries again with a smaller picture when it does not. */
+  maxBytes?: number
 }
-export interface ExportResult { blob?: Blob; path?: string; bytes: number; encoder: string }
+export interface ExportResult { blob?: Blob; path?: string; bytes: number; encoder: string; /** The picture's size, when it is not the one asked for. */ shrunk?: { width: number; height: number } }
 export type Progress = (fraction: number, note?: string) => void
 
 /** The host the app runs on. The web one is in platform/web.ts, the Linux one in platform/desktop.ts. */

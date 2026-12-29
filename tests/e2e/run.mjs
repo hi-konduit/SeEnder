@@ -3,7 +3,7 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
- * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, phone touch, light copies).
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, export, phone touch, light copies).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
 import { execFileSync } from 'node:child_process'
@@ -1483,6 +1483,86 @@ async function lightCopies() {
   await context.close()
 }
 
+/** The export window: presets, the size it promises, how it is left while it works, and saving again. */
+async function exportWindow() {
+  for (const [width, height] of [[1440, 900], [820, 1180], [390, 844]]) {
+    const { context, page, problems } = await openPage(width, height)
+    const shot = n => page.screenshot({ path: path.join(out, `export-${width}-${n}.png`) })
+    const dialog = page.getByRole('dialog', { name: 'Export movie' }), preset = n => dialog.getByRole('button', { name: n })
+    const showing = async () => ({ size: await dialog.locator('#ex-size option:checked').innerText(), quality: await dialog.locator('#ex-quality').inputValue(), format: await dialog.locator('#ex-format').inputValue(),
+      on: await dialog.locator('.export-presets [aria-pressed=true] b').allInnerTexts() })
+    await page.locator('.toolbar').waitFor()
+    // Noise is the hardest picture there is to make small: the 10 MB must hold for it too.
+    const noise = path.join(temp, 'noise.mp4')
+    if (!fs.existsSync(noise)) execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=size=1280x720:rate=30', '-f', 'lavfi', '-i', 'anoisesrc=d=24:a=0.3', '-vf', 'noise=alls=60:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', '24', noise])
+    await importMedia(page, [noise])
+    await page.evaluate(async () => {
+      const ops = await import('/src/core/ops.ts')
+      window.editor.getState().edit(p => ops.appendClips(p, [ops.clipFromAsset(p, Object.values(p.assets)[0])]))
+    })
+    const open = () => page.getByRole('button', { name: 'Share: export movie' }).click()
+    await open()
+    await page.waitForTimeout(200)
+    await shot('1-open')
+    const fit = await dialog.evaluate(el => { const r = el.getBoundingClientRect(), b = el.querySelector('.modal-body')
+      return { inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, wide: b.scrollWidth <= b.clientWidth, cut: [...el.querySelectorAll('button, .form-row span')].filter(x => x.scrollWidth > x.clientWidth + 1 && x.clientWidth).map(x => x.innerText) } })
+    check(`export ${width}: the window fits`, fit.inside && fit.wide && !fit.cut.length, JSON.stringify(fit))
+    const start = await showing()
+    check(`export ${width}: it starts with the project's own size`, start.on.join() === 'Everyday' && /^1280 × 720 \(project\)/.test(start.size), JSON.stringify(start))
+    await preset('Best').click()
+    const best = await showing()
+    await dialog.locator('#ex-format').selectOption('webm')
+    const own = await showing()
+    await preset('Under 10 MB').click()
+    const small = await showing()
+    check(`export ${width}: a preset sets the fields, and another choice belongs to none`, best.quality === 'high' && !own.on.length && small.quality === 'fit' && small.format === 'mp4' && small.on.join() === 'Under 10 MB', JSON.stringify([best, own, small]))
+    if (width !== 820) { await context.close(); check(`export ${width}: no errors on the page`, !problems.length, problems.join(' | ')); continue }
+
+    const promised = await dialog.getByTestId('export-size').innerText()
+    const progress = () => dialog.locator('.export-status').innerText()
+    await dialog.getByRole('button', { name: 'Export', exact: true }).click()
+    await page.waitForFunction(() => /left|almost/.test(document.querySelector('.export-status')?.innerText ?? ''), null, { timeout: 60_000 })
+    check('export: it says how long it still takes, and the tab says how far it is', /^\d+% exported/.test(await page.title()), `${await progress()} / ${await page.title()}`)
+    await page.keyboard.press('Escape')
+    await page.mouse.click(5, 5)
+    await page.waitForTimeout(200)
+    await shot('2-leaving')
+    check('export: Escape or a click outside asks first', await dialog.getByText('The export is still running.').isVisible())
+    await dialog.getByRole('button', { name: 'Keep going' }).click()
+    const before = await progress()
+    await page.waitForTimeout(1500)
+    check('export: and it goes on', !/still running/.test(await progress()) && await progress() !== before, `${before} to ${await progress()}`)
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: 'Stop and close' }).click()
+    await page.waitForTimeout(500)
+    check('export: Stop and close does both, and the tab has its name back', !await dialog.isVisible() && !/%/.test(await page.title()), await page.title())
+
+    // The save window is cancelled, then opened again: the movie is still there.
+    await page.evaluate(() => {
+      let asked = 0
+      window.showSaveFilePicker = async () => { if (!asked++) throw new DOMException('test', 'AbortError'); throw new DOMException('test', 'NotAllowedError') }
+    })
+    await open()
+    await preset('Under 10 MB').click()
+    await dialog.getByRole('button', { name: 'Export', exact: true }).click()
+    await dialog.getByText(/^Not saved yet/).waitFor({ timeout: 240_000 })
+    await shot('3-not-saved')
+    const download = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: 'Save the movie' }).click()
+    const file = path.join(out, 'export-under-10.mp4')
+    await (await download).saveAs(file)
+    await dialog.getByText(/^Saved as/).waitFor()
+    await shot('4-saved')
+    const bytes = fs.statSync(file).size, info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', file]))
+    check('export: a cancelled save can be done again', Math.abs(info.format.duration - 24) < 0.2, `${info.format.duration} s, ${info.streams[0].width}x${info.streams[0].height}`)
+    check('export: noise too stays under 10 MB, with a smaller picture, and the window says so', bytes < 10e6 && /made smaller to fit/.test(await dialog.locator('.export-status').innerText()), `${(bytes / 1e6).toFixed(2)} MB, ${promised}`)
+    await page.keyboard.press('Escape')
+    check('export: when it is done, Escape closes the window', !await dialog.isVisible())
+    check(`export ${width}: no errors on the page`, !problems.length, problems.join(' | '))
+    await context.close()
+  }
+}
+
 const only = process.env.SEENDER_ONLY?.split(',')
 const run = async (name, job) => (only && !only.includes(name)) || job().catch(e => check(`${name} ran to the end`, false, e.message.split('\n').slice(0, 6).join(' ')))
 try {
@@ -1496,6 +1576,7 @@ try {
   await run('box', boxed)
   await run('painted', painted)
   await run('keys', keysWindow)
+  await run('export', exportWindow)
   await run('phone touch', phoneTouch)
   await run('light copies', lightCopies)
 } finally {

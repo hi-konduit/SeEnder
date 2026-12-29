@@ -40,18 +40,47 @@ async function dropOldExports() {
   for (const name of names.sort().slice(0, -1)) await removeFile(EXPORTS, name)
 }
 
+/** How often a film that passes its limit is made again before it is kept as it is. */
+const TRIES = 3
+
+/** The file passed its limit; `heading` is the size the whole film was on its way to. */
+class TooBig extends Error {
+  constructor(readonly heading: number) { super('The file is over its limit.') }
+}
+
+/**
+ * What to try after a film came out too big. A small miss needs only fewer bits. After a big one the encoder was
+ * already at its worst quality, as with heavy grain, and only fewer pixels help.
+ */
+export function smaller(o: ExportOptions, heading: number): ExportOptions {
+  const share = (o.maxBytes! / heading) * 0.9
+  const side = share > 0.7 ? 1 : Math.max(Math.sqrt(share), Math.min(1, 144 / Math.min(o.width, o.height)))
+  const even = (n: number) => 2 * Math.round((n * side) / 2)
+  return { ...o, width: even(o.width), height: even(o.height), videoBitrate: Math.max(100_000, Math.round(o.videoBitrate * Math.max(share, 0.5))) }
+}
+
 export async function exportMovie(p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult> {
   // Light copies are not made while this runs.
   hold('export', true)
   try {
-    return await render(p, o, progress, signal)
+    if (platform.exportNative) return await platform.exportNative(p, o, progress, signal)
+    let now = o
+    for (let again = 0; ; again++) {
+      try {
+        const made = await render(p, again < TRIES ? now : { ...now, maxBytes: undefined }, progress, signal)
+        return now.width === o.width && now.height === o.height ? made : { ...made, shrunk: { width: now.width, height: now.height } }
+      } catch (e) {
+        if (!(e instanceof TooBig)) throw e
+        now = smaller(now, e.heading)
+        progress(0, 'Too big for the limit, trying again smaller')
+      }
+    }
   } finally {
     hold('export', false)
   }
 }
 
 async function render(p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult> {
-  if (platform.exportNative) return platform.exportNative(p, o, progress, signal)
   signal.throwIfAborted()
   const frames = projectDuration(p)
   if (!frames) throw new Error('There is nothing on the timeline to export.')
@@ -74,9 +103,10 @@ async function render(p: Project, o: ExportOptions, progress: Progress, signal: 
   // The blob handed back is read from private storage, maybe while the next export runs: keep the last one.
   await dropOldExports()
   const file = await createFile(EXPORTS, `${Date.now()}.${chosen.container}`)
+  let size = 0
   const output = new Output({
     format: chosen.container === 'mp4' ? new Mp4OutputFormat({ fastStart: false }) : new WebMOutputFormat(),
-    target: new StreamTarget(new WritableStream<StreamTargetChunk>({ write: c => file.write(c.position, c.data) }), { chunked: true }),
+    target: new StreamTarget(new WritableStream<StreamTargetChunk>({ write: c => { size = Math.max(size, c.position + c.data.byteLength); return file.write(c.position, c.data) } }), { chunked: true }),
   })
   const canvas = new OffscreenCanvas(width, height)
   const ctx = canvas.getContext('2d', { alpha: false })!
@@ -114,12 +144,14 @@ async function render(p: Project, o: ExportOptions, progress: Progress, signal: 
       await soundUpTo(Math.round((frame * rate) / fps) + rate)
       compositor.draw(ctx, await compositor.prepare(film, frame))
       await pictureOut.add(frame / fps, 1 / fps)
+      if (o.maxBytes && size > o.maxBytes) throw new TooBig((size * frames) / (frame + 1))
       progress(((frame + 1) / frames) * 0.98, `Frame ${frame + 1} of ${frames}`)
     }
     await soundUpTo(totalSamples)
     signal.throwIfAborted()
     progress(0.99, 'Finishing the file')
     await output.finalize()
+    if (o.maxBytes && size > o.maxBytes) throw new TooBig(size)
     const written = await file.close()
     progress(1, chosen.encoder)
     const blob = new Blob([written], { type: chosen.container === 'mp4' ? 'video/mp4' : 'video/webm' })
