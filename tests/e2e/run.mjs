@@ -3,10 +3,10 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
- * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, export, phone touch, light copies).
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, export, helpers, phone touch, light copies).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -1563,6 +1563,78 @@ async function exportWindow() {
   }
 }
 
+/** Saving a frame, hearing some clips alone, and undo that says what it did. */
+async function helpers() {
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    const { context, page, problems } = await openPage(width, height)
+    const shot = n => page.screenshot({ path: path.join(out, `helpers-${width}-${n}.png`) })
+    await page.locator('.toolbar').waitFor()
+    const film = path.join(temp, 'helpers.mp4')
+    if (!fs.existsSync(film)) execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30', '-f', 'lavfi', '-i', 'sine=440', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:a', 'aac', '-t', '60', film])
+    await importMedia(page, [film])
+    await page.evaluate(async () => {
+      const ops = await import('/src/core/ops.ts'), s = window.editor.getState()
+      s.edit(p => ops.appendClips(p, [ops.clipFromAsset(p, Object.values(p.assets)[0])]))
+      s.edit(p => ops.connectClip(p, ops.titleClip(p, 'Quiet'), 300, 1))
+      s.seek(75)
+    })
+    await page.waitForTimeout(500)
+
+    const bar = await page.locator('.viewer-bar').evaluate(el => { const r = el.getBoundingClientRect(); return { cut: [...el.querySelectorAll('button, output')].filter(b => { const q = b.getBoundingClientRect(); return q.left < r.left - 0.5 || q.right > r.right + 0.5 }).length, small: Math.min(...[...el.querySelectorAll('button')].map(b => b.offsetWidth)),
+      over: [...el.querySelectorAll('button, output')].some((b, i, all) => i && b.getBoundingClientRect().left < all[i - 1].getBoundingClientRect().right - 0.5) } })
+    check(`helpers ${width}: the bar under the picture has room for everything`, !bar.cut && !bar.over && bar.small >= 28, JSON.stringify(bar))
+    const download = page.waitForEvent('download')
+    if (width > 600) await page.keyboard.press('Shift+F')
+    else await page.getByRole('button', { name: /^Save this frame/ }).click()
+    const picture = path.join(out, `helpers-${width}-frame.png`), saved = await download
+    await saved.saveAs(picture)
+    const real = path.join(temp, 'real.png')
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', film, '-vf', 'select=eq(n\\,75)', '-frames:v', '1', real])
+    const log = spawnSync('ffmpeg', ['-i', picture, '-i', real, '-lavfi', '[0]format=gbrp[a];[1]format=gbrp[b];[a][b]psnr', '-f', 'null', '-'], { encoding: 'utf8' }).stderr
+    const alike = Number(/average:([\d.]+|inf)/.exec(log)?.[1].replace('inf', '99')), size = /Video: png.*?(\d+x\d+)/.exec(log)?.[1]
+    check(`helpers ${width}: the saved frame is that frame of the original, in full size`, size === '1920x1080' && alike > 28, `${saved.suggestedFilename()}, ${size}, ${alike} dB`)
+    await page.locator('.notice').getByRole('button').click()
+
+    const loudest = () => page.evaluate(async () => {
+      let most = 0
+      for (let i = 0; i < 25; i++) { await new Promise(r => setTimeout(r, 40)); if (i > 12) for (const b of document.querySelectorAll('.viewer-meter i')) most = Math.max(most, 100 - parseFloat(b.style.backgroundSize || '100')) }
+      return most
+    })
+    const pick = lane => page.evaluate(async lane => { const ops = await import('/src/core/ops.ts'), s = window.editor.getState(); s.select([ops.placeAll(s.project).find(c => c.lane === lane).clip.id]) }, lane)
+    // A busy computer can take a while to start the sound.
+    const heard = () => page.waitForFunction(() => [...document.querySelectorAll('.viewer-meter i')].some(b => parseFloat(b.style.backgroundSize || '100') < 90), null, { timeout: 8000 }).catch(() => {})
+    await pick(1)
+    await page.keyboard.press('Space')
+    await heard()
+    const all = await loudest()
+    await page.keyboard.press('Alt+S')
+    // The bars fall a little with every picture, and a busy computer draws few.
+    await page.waitForFunction(() => [...document.querySelectorAll('.viewer-meter i')].every(b => parseFloat(b.style.backgroundSize || '100') > 99.5), null, { timeout: 8000 }).catch(() => {})
+    const alone = await loudest(), pill = page.getByRole('button', { name: 'Solo is on: hear everything' }), shown = await pill.isVisible()
+    await shot('solo')
+    const header = await page.locator('.tl-header').evaluate(el => { const r = el.getBoundingClientRect(); return [...el.querySelectorAll('button, input, .tl-solo svg')].every(c => c.getBoundingClientRect().right <= r.right + 0.5) && el.querySelector('.tl-solo svg').getBoundingClientRect().right <= el.querySelector('.tl-solo').getBoundingClientRect().right })
+    await pill.click()
+    await heard()
+    const again = await loudest()
+    await page.keyboard.press('Space')
+    check(`helpers ${width}: solo silences the others while it plays, and its button brings them back`, all > 10 && alone < 1 && again > 10 && shown && header && !await pill.isVisible(), `${all.toFixed(0)}%, ${alone.toFixed(0)}%, ${again.toFixed(0)}%, header fits: ${header}`)
+    check(`helpers ${width}: solo is no edit`, await page.evaluate(() => window.editor.getState().past.length) === 2)
+
+    await pick(0)
+    await page.evaluate(() => window.editor.getState().seek(120))
+    await page.keyboard.press('Control+B')
+    await page.keyboard.press('Control+Z')
+    const said = await page.locator('.tl-notice').innerText()
+    await shot('undo')
+    await page.keyboard.press('Control+Shift+Z')
+    const redone = await page.locator('.tl-notice').innerText(), undo = page.locator('.toolbar').getByRole('button', { name: 'Undo' })
+    await undo.hover()
+    check(`helpers ${width}: undo and redo say what they did`, said === 'Undo: split' && redone === 'Redo: split' && await undo.getAttribute('title') === 'Undo: split', `${said} / ${redone} / ${await undo.getAttribute('title')}`)
+    check(`helpers ${width}: no errors on the page`, !problems.length, problems.join(' | '))
+    await context.close()
+  }
+}
+
 const only = process.env.SEENDER_ONLY?.split(',')
 const run = async (name, job) => (only && !only.includes(name)) || job().catch(e => check(`${name} ran to the end`, false, e.message.split('\n').slice(0, 6).join(' ')))
 try {
@@ -1577,6 +1649,7 @@ try {
   await run('painted', painted)
   await run('keys', keysWindow)
   await run('export', exportWindow)
+  await run('helpers', helpers)
   await run('phone touch', phoneTouch)
   await run('light copies', lightCopies)
 } finally {

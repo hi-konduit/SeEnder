@@ -18,7 +18,8 @@ It works in Chromium and Chrome. Safari, Firefox and real Final Cut Pro have not
 - **Work together.** Share a link and edit one project at the same time, with cursors and names. You run the small server yourself: see [`server/`](server/README.md). The web address above is only the editor, so type your own server's address under **Share**.
 - **Light copies.** Videos above 720p get a small copy in the background, so 4K scrubs smoothly. Export uses the originals.
 - **Backup.** The Linux app can copy projects and light copies to Google Drive through `rclone`. It is off until you switch it on.
-- **Export.** MP4 or WebM in the browser. The Linux app uses FFmpeg.
+- **Export.** MP4 or WebM in the browser. The Linux app uses FFmpeg. Presets, one of them under 10 MB; the file size before you start and the time left while it works.
+- **Small helpers.** Save the frame on screen as a picture, hear only some clips (solo), and undo that says what it takes back.
 
 ## Run it on your computer
 
@@ -54,6 +55,8 @@ The live web editor is the `dist/` folder, published from the `gh-pages` branch.
 | Ctrl/Cmd+C, X, V, D | Copy, cut, paste into the storyline, duplicate |
 | Alt/Option+V | Paste as connected clips |
 | Ctrl/Cmd+R | Speed menu |
+| Shift+F | Save the frame under the playhead as a picture |
+| Alt+S | Solo: hear only the selected clips |
 | Shift+H | Hold the frame under the playhead for 2 seconds |
 | Alt/Option+G, Shift+Ctrl/Cmd+G | New compound clip; break it apart |
 | V | Disable or enable the selected clips |
@@ -80,6 +83,7 @@ node tests/e2e/full.mjs build         # a whole film with your own footage folde
 node tests/multiplayer/run.mjs      # three browsers in one shared project
 node tests/desktop/light-and-backup.mjs  # light copies and backup in the Linux app, against a pretend Drive
 node tests/e2e/perf.mjs            # how smooth the timeline is with 50 clips, and whether it keeps memory; see the top of the file
+node tests/e2e/export-speed.mjs    # how fast the web export is; see the top of the file
 node tests/desktop/run.mjs  # the real Linux app, driven by WebKitWebDriver; see the top of the file
 node tests/qa/haiku.mjs          # testers that are language models, or random mouse and keys (monkey-1); see the top of the file
 ```

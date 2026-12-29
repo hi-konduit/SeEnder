@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import * as ops from '../core/ops'
+import { soloIn, useSolo } from '../core/solo'
 import { useEditor, type Tool } from '../core/store'
 import { timecode } from '../core/time'
 import { useControls } from '../ui/controlState'
@@ -18,6 +19,17 @@ function Title() {
   const project = useEditor(s => s.project)
   const total = useMemo(() => ops.projectDuration(project), [project])
   return <div className="tl-heading"><b>{project.name}</b><span>{timecode(total, project.settings.fps)}</span></div>
+}
+
+/** Only there while some clips are heard alone, so that nobody wonders where the other sounds are. */
+function Solo() {
+  const ids = useSolo(s => s.ids)
+  const count = useEditor(s => soloIn(s.project, ids).length)
+  if (!count) return null
+  return (
+    <button className="tl-solo on" title={`Only ${count === 1 ? 'one clip is' : `${count} clips are`} heard. Click to hear everything.`} aria-label="Solo is on: hear everything"
+      onClick={e => { e.currentTarget.blur(); useSolo.setState({ ids: [] }) }}>Solo<Icon name="close" width={16} height={16} /></button>
+  )
 }
 
 interface Props {
@@ -59,6 +71,7 @@ export function Header({ onZoom, onFit, notice, least }: Props) {
         <Icon name="speed" />
       </button>
       <span className="tl-rate">{rate && rate !== 1 ? `${rate}×` : ''}</span>
+      <Solo />
       <Title />
       <button className="tl-fit" title="Zoom to fit (Shift+Z)" onClick={e => { onFit(); e.currentTarget.blur() }}>Fit</button>
       <input type="range" aria-label="Zoom" min={least ? Math.max(0, Math.min(0.9, zoomToSlider(least))) : 0} max={1} step={0.001} value={zoomToSlider(ppf)}

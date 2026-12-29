@@ -3,6 +3,7 @@ import { cubeText, isNeutral, parseCube } from '../core/color'
 import { canRetime, groupClips, holdFrame, removeKey, setSpeed, speedRamp, ungroupClip } from '../core/craft'
 import { duck, voiceSpans } from '../core/duck'
 import { findPlaced, placeAll, replaceWithGap, deleteClips, updateClip, withStory } from '../core/ops'
+import { soloIn, useSolo } from '../core/solo'
 import { useEditor } from '../core/store'
 import { fpsOf } from '../core/time'
 import type { Clip, ColorGrade, Id, KeyProp, Lut, PlacedClip, Project } from '../core/types'
@@ -79,6 +80,15 @@ export function deleteSelection(leaveGap: boolean) {
 export function toggleEnabled() {
   const on = selected().every(c => !c.clip.enabled)
   eachSelected((p, c) => updateClip(p, c.clip.id, { enabled: on }))
+}
+
+/** Hear only the selected clips; again, or with nothing selected, hear everything. */
+export function toggleSolo(notice: (text: string) => void) {
+  const { project, selection } = useEditor.getState()
+  const on = soloIn(project, useSolo.getState().ids)
+  const same = on.length === selection.length && on.every(id => selection.includes(id))
+  if (!selection.length && !on.length) return notice('Select a clip to hear it alone')
+  useSolo.setState({ ids: selection.length && !same ? selection : [] })
 }
 
 // ---------------------------------------------------------------- keyframes

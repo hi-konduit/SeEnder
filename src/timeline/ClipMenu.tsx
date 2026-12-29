@@ -2,11 +2,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { canRetime, removeKey, setKey } from '../core/craft'
 import { findPlaced, placeAll } from '../core/ops'
+import { soloIn, useSolo } from '../core/solo'
 import { useEditor } from '../core/store'
 import type { Ease, KeyProp } from '../core/types'
 import {
   breakApart, chooseSpeed, copySelection, cutSelection, deletePickedKey, deleteSelection, duplicateSelection, hasClipboard, holdAtPlayhead,
-  newCompound, pasteClipboard, rampSelection, renameCompound, resetSpeed, reverseSelection, selected, setKeepPitch, toggleEnabled,
+  newCompound, pasteClipboard, rampSelection, renameCompound, resetSpeed, reverseSelection, selected, setKeepPitch, toggleEnabled, toggleSolo,
 } from '../ui/clipActions'
 import { clipRate, isReversed, VIDEO_PROPS } from '../ui/controls'
 import { useControls } from '../ui/controlState'
@@ -79,6 +80,7 @@ function ClipItems({ notice }: { notice: (text: string) => void }) {
   useEditor(s => s.selection)
   const chosen = selected()
   const none = !chosen.length
+  const solo = soloIn(project, useSolo(s => s.ids))
   const first = chosen[0]?.clip
   const [renaming, setRenaming] = useState(false)
   if (renaming && first) {
@@ -115,6 +117,7 @@ function ClipItems({ notice }: { notice: (text: string) => void }) {
       {chosen.length === 1 && first.kind === 'compound' && <Item label="Rename…" stay run={() => setRenaming(true)} />}
       <hr />
       <Item label={chosen.every(c => !c.clip.enabled) ? 'Enable' : 'Disable'} keys="V" run={toggleEnabled} />
+      <Item label="Solo" keys={`${ALT}S`} checked={solo.length === chosen.length && chosen.every(c => solo.includes(c.clip.id))} run={() => toggleSolo(notice)} />
     </>
   )
 }

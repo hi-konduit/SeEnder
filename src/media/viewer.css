@@ -29,4 +29,4 @@
 @media (max-width: 599px) { .viewer-bar { padding: 4px 6px; } .viewer-stage { margin: 6px 6px 0; } }
 @container (max-width: 560px) { .viewer-bar { gap: 2px; } .viewer-transport { gap: 0; } .viewer-timecode { font-size: 14px; margin-left: 4px; } .viewer-meter { width: 28px; } .viewer-length { display: none; } .viewer-bar .viewer-light { padding: 0 9px; } }
 /* A phone: smaller, but every control stays. */
-@container (max-width: 400px) { .app .viewer .viewer-bar button { min-width: 32px; padding: 0 3px; } .app .viewer .viewer-bar button.play { width: 38px; } .app .viewer .viewer-bar .viewer-light { padding: 0 6px; } .viewer-timecode { font-size: 13px; margin-left: 2px; } .viewer-meter { width: 16px; min-width: 16px; } .viewer-end { gap: 4px; } }
+@container (max-width: 400px) { .app .viewer .viewer-bar { padding: 4px 2px; } .app .viewer .viewer-bar button { min-width: 29px; padding: 0 2px; } .app .viewer .viewer-bar button.play { width: 36px; min-width: 36px; } .app .viewer .viewer-bar .viewer-light { padding: 0 6px; } .viewer-timecode { font-size: 13px; margin-left: 2px; } .viewer-meter { width: 14px; min-width: 14px; } .viewer-end { gap: 3px; } }

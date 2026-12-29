@@ -1,12 +1,14 @@
 /** Final Cut's keys. Command on a Mac, Control everywhere else. */
 import { useEffect, type RefObject } from 'react'
+import { changeName } from '../core/changes'
 import * as ops from '../core/ops'
 import { useEditor } from '../core/store'
 import { fpsOf } from '../core/time'
 import type { Id } from '../core/types'
+import { saveFrame } from '../ui/actions'
 import {
   breakApart, copySelection, cutSelection, deletePickedKey, deleteSelection, duplicateSelection, holdAtPlayhead, newCompound, pasteClipboard,
-  toggleEnabled,
+  toggleEnabled, toggleSolo,
 } from '../ui/clipActions'
 import { useControls } from '../ui/controlState'
 import { useUi } from '../ui/uiState'
@@ -51,6 +53,17 @@ export function toggleDissolve(notice: (text: string) => void) {
   else if (trimmed) notice('The clips were shortened a little to make room for the dissolve')
 }
 
+/** Undo or redo, and say what it was: the change may be out of sight. */
+function goBack(forward: boolean, notice: (text: string) => void) {
+  const s = useEditor.getState()
+  if (forward) s.redo()
+  else s.undo()
+  const now = useEditor.getState().project
+  if (now === s.project) return notice(forward ? 'Nothing to redo' : 'Nothing to undo')
+  const name = forward ? changeName(s.project, now) : changeName(now, s.project)
+  if (name) notice(`${forward ? 'Redo' : 'Undo'}: ${name}`)
+}
+
 /** Returns false for a key that is not ours, so the browser keeps it. */
 export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
   const s = useEditor.getState()
@@ -63,6 +76,7 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
   if (e.altKey) {
     if (key === 'v' && !mod) { pasteClipboard(true); return true }
     if (key === 'g' && !mod) { newCompound(); return true }
+    if (key === 's' && !mod) { toggleSolo(cmd.notice); return true }
     // Browsers keep Cmd+T for a new tab.
     if (key === 't' && !mod) { toggleDissolve(cmd.notice); return true }
     return false
@@ -70,7 +84,7 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
 
   if (mod) {
     switch (key) {
-      case 'z': if (e.shiftKey) s.redo(); else s.undo(); return true
+      case 'z': goBack(e.shiftKey, cmd.notice); return true
       case '=': case '+': cmd.zoomBy(1.4); return true
       case '-': case '_': cmd.zoomBy(1 / 1.4); return true
       // The clips are what the next Delete is for, not a tile that was clicked before.
@@ -103,6 +117,7 @@ export function handleKey(e: KeyboardEvent, cmd: Commands): boolean {
     case 'm': s.edit(p => ops.addMarker(p, s.playhead)); return true
     case 'v': if (!s.selection.length) return false; toggleEnabled(); return true
     case 'h': if (!e.shiftKey) return false; holdAtPlayhead(); return true
+    case 'f': if (!e.shiftKey) return false; if (!e.repeat) void saveFrame(); return true
     case 'z': if (!e.shiftKey) return false; cmd.fit(); return true
     case 'Backspace': case 'Delete':
       if (deletePickedKey()) return true

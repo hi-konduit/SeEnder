@@ -13,7 +13,7 @@ import { Compositor } from './compositor'
 import { hold } from './gate'
 import { createFile, directory, removeFile } from './opfs'
 import { mix, soundsOf } from './sound'
-import type { Taken } from './source'
+import { fromOriginals } from './source'
 
 const EXPORTS = 'exports'
 const NAMES: Record<string, string> = { avc: 'H.264', vp9: 'VP9', vp8: 'VP8', aac: 'AAC', opus: 'Opus' }
@@ -112,7 +112,7 @@ async function render(p: Project, o: ExportOptions, progress: Progress, signal: 
   const ctx = canvas.getContext('2d', { alpha: false })!
   const compositor = new Compositor()
   // An export reads the originals, whatever the viewer is showing, unless it was asked for the light copy.
-  const film: Project = { ...p, assets: Object.fromEntries(Object.values(p.assets).map((a: Taken) => [a.id, { ...a, take: a.take ?? 'original' }])) }
+  const film = fromOriginals(p)
   const sounds = soundsOf(film)
   const readers = soundReaders(film)
   try {

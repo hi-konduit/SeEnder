@@ -18,6 +18,7 @@ export const SHORTCUTS: { title: string; items: Shortcut[] }[] = [
     { keys: ['Shift+←', 'Shift+→'], does: 'Ten frames' },
     { keys: ['↑', '↓'], does: 'Previous or next cut' },
     { keys: ['Home', 'End'], does: 'Start or end of the film' },
+    { keys: ['Shift+F'], does: 'Save this frame as a picture' },
   ] },
   { title: 'Add media', items: [
     { keys: ['E'], does: 'Append to the end' },
@@ -54,6 +55,7 @@ export const SHORTCUTS: { title: string; items: Shortcut[] }[] = [
   ] },
   { title: 'Clips', items: [
     { keys: ['V'], does: 'Turn on or off' },
+    { keys: ['Alt+S'], does: 'Hear only these clips' },
     { keys: ['Mod+R'], does: 'Speed menu' },
     { keys: ['Shift+H'], does: 'Hold this frame for 2 seconds' },
     { keys: ['Alt+T'], does: 'Cross dissolve' },

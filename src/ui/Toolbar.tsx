@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { statusText } from '../backup/logic'
 import { useBackup } from '../backup/state'
 import { Collab } from '../collab/Collab'
+import { changeName } from '../core/changes'
 import { useEditor } from '../core/store'
 import { EnderButton } from '../ender/EnderButton'
 import { deleteProject, importFiles, newProject, openProject, refreshProjects, renameProject, renameSaved } from './actions'
@@ -9,6 +10,20 @@ import { Icon } from './icons'
 import { hideInspector, useNarrow, useUi } from './uiState'
 import type { Dialog } from './uiState'
 import './Toolbar.css'
+
+/** Says what it would take back. Worked out when the pointer comes to it, not at every move of a drag. */
+function History({ name, label, can }: { name: 'undo' | 'redo'; label: string; can: boolean }) {
+  const [what, setWhat] = useState<string | null>(null)
+  const look = () => {
+    const { project, past, future } = useEditor.getState()
+    const other = name === 'undo' ? past.at(-1) : future[0]
+    setWhat(other ? (name === 'undo' ? changeName(other, project) : changeName(project, other)) : null)
+  }
+  return (
+    <button className="icon-btn" aria-label={label} title={can && what ? `${label}: ${what}` : label} disabled={!can}
+      onPointerEnter={look} onFocus={look} onClick={() => { useEditor.getState()[name](); look() }}><Icon name={name} label={label} /></button>
+  )
+}
 
 /** The top bar: undo and redo, import, the project, save state, Final Cut XML and Share. */
 export function Toolbar() {
@@ -27,8 +42,8 @@ export function Toolbar() {
     <header className="toolbar" aria-label="Toolbar">
       <span className="brand"><i><Icon name="film" /></i><b>SeEnder</b></span>
       <div className="tb-group tb-history">
-        <button className="icon-btn" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={() => useEditor.getState().undo()}><Icon name="undo" label="Undo" /></button>
-        <button className="icon-btn" aria-label="Redo" title="Redo" disabled={!canRedo} onClick={() => useEditor.getState().redo()}><Icon name="redo" label="Redo" /></button>
+        <History name="undo" label="Undo" can={canUndo} />
+        <History name="redo" label="Redo" can={canRedo} />
       </div>
       <button className="icon-btn narrow-only tool" aria-label="Media browser" title="Media browser" aria-pressed={drawer === 'browser'} onClick={() => toggleDrawer('browser')}>
         <Icon name="library" label="Media browser" /><span className="short">Media</span>

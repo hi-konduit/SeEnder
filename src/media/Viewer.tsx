@@ -9,10 +9,11 @@ import { titleBox } from './compositor'
 import { layersAt } from './layers'
 import { Player } from './player'
 import { setLight, startProxies, useProxies } from './proxies'
+import { saveFrame } from '../ui/actions'
 import { Icon } from '../ui/icons'
 import './viewer.css'
 
-function Button({ icon, label, onClick }: { icon: 'start' | 'back' | 'play' | 'pause' | 'forward' | 'full'; label: string; onClick: () => void }) {
+function Button({ icon, label, onClick }: { icon: 'start' | 'back' | 'play' | 'pause' | 'forward' | 'full' | 'photo'; label: string; onClick: () => void }) {
   // Keep keyboard focus where it was, so that space stays "play" and does not press the button again.
   return (
     <button type="button" className={icon === 'play' || icon === 'pause' ? 'play' : undefined} title={label} aria-label={label} onMouseDown={e => e.preventDefault()} onClick={onClick}>
@@ -191,6 +192,7 @@ export function Viewer() {
             onClick={() => setLight(!light)}>
             {light ? 'Light' : 'Original'}
           </button>
+          <Button icon="photo" label="Save this frame as a picture (Shift+F)" onClick={() => void saveFrame()} />
           <Button icon="full" label="Full screen" onClick={fullScreen} />
         </div>
       </div>

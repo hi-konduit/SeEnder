@@ -4,6 +4,7 @@
  */
 import { projectDuration } from '../core/ops'
 import { useEditor } from '../core/store'
+import { onlySolo, soloIn, useSolo } from '../core/solo'
 import { fpsOf } from '../core/time'
 import type { Project } from '../core/types'
 import { soundReaders } from './audioReader'
@@ -61,10 +62,12 @@ export class Player {
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!
-    this.off = useEditor.subscribe((s, before) => {
+    const offEditor = useEditor.subscribe((s, before) => {
       if (s.rate !== before.rate) this.start()
       else if (s.rate && (s.project !== before.project || (s.playhead !== before.playhead && s.playhead !== this.own))) this.start()
     })
+    const offSolo = useSolo.subscribe(() => { if (useEditor.getState().rate) this.start() })
+    this.off = () => { offEditor(); offSolo() }
     this.tickId = requestAnimationFrame(this.tick)
     if (useEditor.getState().rate) this.start()
   }
@@ -101,7 +104,7 @@ export class Player {
     const rate = context.sampleRate
     const fps = fpsOf(project.settings.fps)
     const readers = soundReaders(project)
-    const sounds = soundsOf(project)
+    const sounds = onlySolo(soundsOf(project), soloIn(project, useSolo.getState().ids))
     const playing = new Set<AudioBufferSourceNode>()
     let stopped = false
     /** AudioContext time of the first sample, once known. */

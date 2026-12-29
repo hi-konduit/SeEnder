@@ -1,6 +1,6 @@
 /** One open reader per asset, shared by the viewer, the export, the waveforms and the measurements. */
 import { ALL_FORMATS, BlobSource, Input, type InputAudioTrack, type InputVideoTrack } from 'mediabunny'
-import type { Asset, Id } from '../core/types'
+import type { Asset, Id, Project } from '../core/types'
 import { platform } from '../platform'
 
 export interface Source {
@@ -12,6 +12,10 @@ export interface Source {
 
 /** `take` asks for one kind of file whatever the switch says: an export names it. */
 export type Taken = Asset & { take?: 'original' | 'light' }
+
+/** The same project read from its originals, whatever the viewer is showing; assets that name their own file keep it. */
+export const fromOriginals = (p: Project): Project =>
+  ({ ...p, assets: Object.fromEntries(Object.values(p.assets).map((a: Taken) => [a.id, { ...a, take: a.take ?? 'original' }])) })
 
 const sources = new Map<string, Promise<Source | null>>()
 let light = true

@@ -1,17 +1,34 @@
 /** Everything the screen does to the project: each function is one user action, one undo step. */
 import { everyClip } from '../core/craft'
-import { appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, titleClip, updateClip } from '../core/ops'
+import { projectDuration, appendClips, clipFromAsset, connectClip, createProject, findPlaced, insertClips, titleClip, updateClip } from '../core/ops'
 import { useEditor } from '../core/store'
+import { timecode } from '../core/time'
+import { stillImage } from '../media'
 import type { Asset, Clip, Id, Project, ProjectSettings } from '../core/types'
 import { platform } from '../platform'
 import { adoptProject, flushSave, LAST_PROJECT_KEY, messageOf, rescued, scheduleSave } from './autosave'
-import { markIn, markOut, markedSpan, matchFirstVideo, skimFrame, uniqueName, type TitlePreset } from './logic'
+import { markIn, markOut, markedSpan, matchFirstVideo, safeFileName, skimFrame, uniqueName, type TitlePreset } from './logic'
 import { useUi } from './uiState'
 
 export type ClipPatch = Partial<Omit<Clip, 'id' | 'kind' | 'start' | 'duration'>>
 export type Placement = 'append' | 'insert' | 'connect'
 
 export const notify = (text: string) => useUi.setState({ notice: text })
+
+/** Save the frame under the playhead as a picture, from the originals and in the project's full size. */
+export async function saveFrame(): Promise<void> {
+  const s = useEditor.getState(), length = projectDuration(s.project)
+  if (!length) return notify('There is no frame to save: the timeline is empty.')
+  s.setRate(0)
+  const frame = Math.min(s.playhead, length - 1)
+  try {
+    const picture = await stillImage(s.project, frame)
+    const where = await platform.save(`${safeFileName(s.project.name)} ${timecode(frame, s.project.settings.fps).replace(/\D/g, '-')}.png`, picture)
+    if (where) notify(`Saved the frame as ${where}`)
+  } catch (e) {
+    notify(`The frame could not be saved: ${messageOf(e)}`)
+  }
+}
 
 /** Import files picked in a dialog (no `files`) or dropped on the window. */
 export async function importFiles(files?: File[]): Promise<void> {
