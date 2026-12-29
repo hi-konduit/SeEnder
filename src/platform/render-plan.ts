@@ -72,6 +72,8 @@ export interface RenderPlan {
   frames: number
   videoBitrate: number
   audioBitrate: number
+  /** The export stops once the file is larger than this. */
+  maxBytes?: number
   files: { assetId: Id; path: string; name: string }[]
   titles: PlanTitle[]
   /** .cube files, one for each different colour setting. */
@@ -200,7 +202,7 @@ export function renderPlan(p: Project, o: ExportOptions): RenderPlan {
     format: o.format, width, height,
     box: { width: boxW, height: boxH, x: Math.floor((width - boxW) / 2), y: Math.floor((height - boxH) / 2) },
     fps, frames,
-    videoBitrate: o.videoBitrate, audioBitrate: o.audioBitrate,
+    videoBitrate: o.videoBitrate, audioBitrate: o.audioBitrate, maxBytes: o.maxBytes,
     files, titles, luts, segments, sounds,
   }
 }

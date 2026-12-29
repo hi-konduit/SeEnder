@@ -280,12 +280,14 @@ export function paste(p: Project, copied: Copied[], frame: number, connected: bo
 
 // ---------------------------------------------------------------- ruler and zoom
 
-/** Frames between labelled ticks, so that labels never crowd, and between the small ticks. */
+const SECONDS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
+
+/** Frames between labelled ticks, so that labels never crowd, and between the small ticks. Every whole second has a tick once there is room. */
 export function tickStep(ppf: number, base: number, minPx = 90): { major: number; minor: number } {
-  const seconds = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
-  const steps = [1, 2, 5, 10, Math.round(base / 2), ...seconds.map(s => s * base)].filter((s, i, a) => a.indexOf(s) === i).sort((a, b) => a - b)
+  // Only parts that fill a second: at 24 frames, ticks every 5 would miss the seconds.
+  const steps = [...[1, 2, 5, 10, 15, 4, 12, 25, 30].filter(s => s < base && base % s === 0), ...SECONDS.map(s => s * base)].sort((a, b) => a - b)
   const major = steps.find(s => s * ppf >= minPx) ?? steps[steps.length - 1]
-  const minor = [10, 5, 4, 2].map(n => major / n).find(s => Number.isInteger(s) && s * ppf >= 6) ?? major
+  const minor = steps.find(s => major % s === 0 && s * ppf >= 7) ?? major
   return { major, minor }
 }
 

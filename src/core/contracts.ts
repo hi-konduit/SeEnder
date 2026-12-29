@@ -23,7 +23,7 @@ export interface ExportOptions {
   fps: Rational
   videoBitrate: number
   audioBitrate: number
-  /** The file must stay under this. The web export tries again with a smaller picture when it does not. */
+  /** The file must stay under this. The export tries again with a smaller picture when it does not. */
   maxBytes?: number
 }
 export interface ExportResult { blob?: Blob; path?: string; bytes: number; encoder: string; /** The picture's size, when it is not the one asked for. */ shrunk?: { width: number; height: number } }

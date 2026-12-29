@@ -39,7 +39,7 @@ fn plan(files: Vec<Input>, segments: Vec<Segment>) -> Plan {
     Plan {
         format: "mp4".into(), width: 64, height: 36, frame: Frame { width: 64, height: 36, x: 0, y: 0 },
         fps: Fps { num: 30, den: 1 }, frames: segments.iter().map(|s| s.frames).sum(),
-        video_bitrate: 2_000_000, audio_bitrate: 128_000, files, luts: Vec::new(), segments, sounds: Vec::new(),
+        video_bitrate: 2_000_000, audio_bitrate: 128_000, max_bytes: None, files, luts: Vec::new(), segments, sounds: Vec::new(),
     }
 }
 
@@ -178,10 +178,10 @@ fn stops_when_cancelled_and_names_missing_files() {
     let p = plan(vec![counter(&dir.0, "a.mp4", "30", 10)], vec![Segment { frames: 10, layers: vec![layer(0, 0.0, vec![1.0])] }]);
     let part = dir.0.join("out.part");
     let cancelled = render(&p, None, &dir.0, &part, &AtomicBool::new(true), &|_, _| {});
-    assert_eq!(cancelled.unwrap_err(), CANCELLED);
+    assert!(matches!(cancelled, Err(Failed::Other(why)) if why == CANCELLED));
 
     let gone = plan(vec![Input { path: dir.0.join("gone.mp4"), name: "gone.mp4".into() }], vec![Segment { frames: 1, layers: vec![] }]);
-    let why = render(&gone, None, &dir.0, &part, &AtomicBool::new(false), &|_, _| {}).unwrap_err();
+    let Err(Failed::Other(why)) = render(&gone, None, &dir.0, &part, &AtomicBool::new(false), &|_, _| {}) else { panic!("rendered without its file") };
     assert!(why.contains("missing: gone.mp4"), "{why}");
 }
 
@@ -322,4 +322,22 @@ fn a_compound_is_one_picture_with_its_own_place_strength_and_colour() {
     assert!((x - 36.0).abs() < 0.3 && (area - 32.0).abs() < 3.0, "{x} {area}");
     let at = |frame: &[u8], x: usize, y: usize| frame[y * 64 + x];
     assert!(at(&got[4], 40, 18) < 18 && at(&got[4], 24, 18) > 232, "{} {}", at(&got[4], 40, 18), at(&got[4], 24, 18));
+}
+
+#[test]
+fn stops_when_the_file_passes_its_limit() {
+    let dir = Scratch::new("limit");
+    let noise = dir.0.join("noise.mp4");
+    run(&["-f", "lavfi", "-i", "nullsrc=s=640x360:r=30,geq=random(1)*255:128:128", "-frames:v", "90", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", noise.to_str().unwrap()]);
+    let mut p = plan(vec![Input { path: noise, name: "noise.mp4".into() }], vec![Segment { frames: 90, layers: vec![layer(0, 0.0, vec![1.0])] }]);
+    (p.width, p.height, p.frame.width, p.frame.height) = (640, 360, 640, 360);
+    p.video_bitrate = 8_000_000;
+    let (part, _) = rendered(&dir, &p);
+    let whole = fs::metadata(&part).unwrap().len();
+    p.max_bytes = Some(whole / 4);
+    let Err(Failed::TooBig(heading)) = render(&p, None, &dir.0, &part, &AtomicBool::new(false), &|_, _| {}) else { panic!("kept a file over its limit") };
+    // What it was heading for is near what it came to.
+    assert!(heading > whole / 2 && heading < whole * 2, "heading for {heading}, came to {whole}");
+    p.max_bytes = Some(whole * 2);
+    render(&p, None, &dir.0, &part, &AtomicBool::new(false), &|_, _| {}).unwrap();
 }

@@ -159,10 +159,12 @@ try {
   await page.keyboard.press('a')
   await part('scrub', 150, async () => { await page.mouse.move(across(0), ruler.y + 10); await page.mouse.down(); await sweep(150, t => [across(t), ruler.y + 10]); await page.mouse.up() })
   // Two fingers on a trackpad move the zoom a little at a time, the wheel of a mouse in big steps.
-  for (const [what, by] of [['zoom', 12], ['zoom wheel', 60]]) await part(what, 100, async () => {
+  // The zoom is around the playhead: it stands under the pointer, so that builds which zoom around that show the same clips.
+  await page.evaluate(x => { const s = window.editor.getState(); s.seek((document.querySelector('.tl-scroll').scrollLeft + x - 12) / s.pxPerFrame) }, area.width / 2)
+  for (const [what, by, pause, n] of [['zoom', 12, 8, 100], ['zoom wheel', 60, 8, 100], ['zoom notches', 100, 80, 30]]) await part(what, n, async () => {
     await page.mouse.move(area.x + area.width / 2, story)
     await page.keyboard.down('Control')
-    for (let i = 0; i < 100; i++) { await page.mouse.wheel(0, i % 50 < 25 ? -by : by); await wait(8) }
+    for (let i = 0; i < n; i++) { await page.mouse.wheel(0, i % (n / 2) < n / 4 ? -by : by); await wait(pause) }
     await page.keyboard.up('Control')
   })
   // The moment the hand rests: a few steps of zoom, then half a second of nothing, over and over.

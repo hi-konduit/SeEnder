@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { smaller } from '../src/media/export'
+import { smaller, TooBig, underLimit } from '../src/media/limit'
 import * as ops from '../src/core/ops'
 import type { Project } from '../src/core/types'
 import { exportPresets, exportSizes, expectedBytes, FIT_BYTES, fitSeconds, leftText, lengthText, ratesFor, TimeLeft } from '../src/ui/exportPlan'
@@ -95,5 +95,23 @@ describe('a film over its limit', () => {
     expect(next.width * next.height).toBeLessThan((1280 * 720) / 4)
     expect([next.width % 2, next.height % 2]).toEqual([0, 0])
     expect(smaller(o, 1e12).height).toBe(144)
+  })
+  it('is made again smaller until it fits, and says so', async () => {
+    const asked: number[] = [], notes: string[] = []
+    const done = await underLimit(o, (_, note) => { notes.push(note!) }, async now => {
+      asked.push(now.height)
+      if (asked.length < 3) throw new TooBig(40_000_000)
+      return { bytes: 9_000_000, encoder: 'x', path: '/film.mp4' }
+    })
+    expect(asked[1]).toBeLessThan(720)
+    expect(asked[2]).toBeLessThan(asked[1])
+    expect(done.shrunk?.height).toBe(asked[2])
+    expect(notes).toHaveLength(2)
+  })
+  it('gives a file in the end, and passes on every other error', async () => {
+    const limits: (number | undefined)[] = []
+    await underLimit(o, () => {}, async now => { limits.push(now.maxBytes); if (now.maxBytes) throw new TooBig(1e9); return { bytes: 2e7, encoder: 'x' } })
+    expect(limits).toEqual([o.maxBytes, o.maxBytes, o.maxBytes, undefined])
+    await expect(underLimit(o, () => {}, async () => { throw new Error('no room') })).rejects.toThrow('no room')
   })
 })

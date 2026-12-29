@@ -49,7 +49,7 @@ export const SHORTCUTS: { title: string; items: Shortcut[] }[] = [
   { title: 'View', items: [
     { keys: ['Mod++', 'Mod+-'], does: 'Zoom in or out' },
     { keys: ['Shift+Z'], does: 'Fit the whole film' },
-    { keys: ['Mod+scroll', 'Alt+scroll'], does: 'Zoom at the pointer', hand: true },
+    { keys: ['Mod+scroll', 'Alt+scroll'], does: 'Zoom around the playhead', hand: true },
     { keys: ['Shift+scroll'], does: 'Move up and down the tracks', hand: true },
     { keys: ['?'], does: 'Show or hide this list' },
   ] },

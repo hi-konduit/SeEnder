@@ -1,11 +1,12 @@
 /** The Linux app: files stay where they are on disk and are read in pieces. The Rust side is in src-tauri/src/files.rs. */
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
-import type { ExportResult, Platform } from '../core/contracts'
+import type { ExportOptions, ExportResult, Platform, Progress } from '../core/contracts'
 import { everyClip } from '../core/craft'
 import type { Asset, Id, Project, Rational } from '../core/types'
 import { drawLayer } from '../media/compositor'
 import { missingMessage, renderPlan, type PlanTitle, type RenderPlan } from './render-plan'
 import { watchGate } from '../media/gate'
+import { TooBig, underLimit } from '../media/limit'
 import { needsLight } from './needs-light'
 import { unusedMedia } from './unused-media'
 
@@ -120,6 +121,34 @@ async function titlePicture(p: Project, plan: RenderPlan, { clip: id, transform,
   return canvas.convertToBlob({ type: 'image/png' })
 }
 
+const cancelled = () => new DOMException('Export cancelled', 'AbortError')
+
+/** One go at the whole film. Throws TooBig when the file passes its limit; what was at `output` before is then still there. */
+async function exportTo(output: string, p: Project, o: ExportOptions, progress: Progress, signal: AbortSignal): Promise<ExportResult> {
+  signal.throwIfAborted()
+  const plan = renderPlan(p, o)
+  const job = await invoke<number>('export_begin')
+  const cancel = () => void invoke('export_cancel', { job })
+  signal.addEventListener('abort', cancel)
+  try {
+    for (const [title, wanted] of plan.titles.entries()) {
+      const png = await titlePicture(p, plan, wanted)
+      await invoke('export_title', new Uint8Array(await png.arrayBuffer()), { headers: { job: String(job), title: String(title) } })
+    }
+    signal.throwIfAborted()
+    const steps = new Channel<{ fraction: number; note: string }>()
+    steps.onmessage = s => progress(s.fraction, s.note)
+    const done = await invoke<{ bytes: number; encoder: string } | { tooBig: number }>('export_run', { job, plan, output, progress: steps })
+    if ('tooBig' in done) throw new TooBig(done.tooBig)
+    return { ...done, path: output }
+  } catch (e) {
+    cancel()
+    throw signal.aborted ? cancelled() : e instanceof Error ? e : new Error(String(e))
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 export const desktop: Platform = {
   kind: 'desktop',
   async openProxy(asset) {
@@ -177,39 +206,17 @@ export const desktop: Platform = {
   },
   async exportNative(p, o, progress, signal) {
     signal.throwIfAborted()
-    const plan = renderPlan(p, o)
     const gone: string[] = []
     // Opening them again also lets the render read them after a restart.
-    for (const f of plan.files) {
+    for (const f of renderPlan(p, o).files) {
       if (!(await stillThere(p.assets[f.assetId]))) gone.push(f.name)
     }
     if (gone.length) throw new Error(missingMessage(gone))
 
     const name = `${p.name.replace(/[/\\]/g, '-') || 'Film'}.${o.format}`
     const output = await invoke<string | null>('export_dialog', { name, format: o.format })
-    const cancelled = () => new DOMException('Export cancelled', 'AbortError')
     if (!output) throw cancelled()
-    signal.throwIfAborted()
-
-    const job = await invoke<number>('export_begin')
-    const cancel = () => void invoke('export_cancel', { job })
-    signal.addEventListener('abort', cancel)
-    try {
-      for (const [title, wanted] of plan.titles.entries()) {
-        const png = await titlePicture(p, plan, wanted)
-        await invoke('export_title', new Uint8Array(await png.arrayBuffer()), { headers: { job: String(job), title: String(title) } })
-      }
-      signal.throwIfAborted()
-      const steps = new Channel<{ fraction: number; note: string }>()
-      steps.onmessage = s => progress(s.fraction, s.note)
-      const done = await invoke<{ bytes: number; encoder: string }>('export_run', { job, plan, output, progress: steps })
-      return { ...done, path: output } satisfies ExportResult
-    } catch (e) {
-      cancel()
-      throw signal.aborted ? cancelled() : e instanceof Error ? e : new Error(String(e))
-    } finally {
-      signal.removeEventListener('abort', cancel)
-    }
+    return await underLimit(o, progress, now => exportTo(output, p, now, progress, signal))
   },
   storeProject: p => invoke('store_project', { id: p.id, json: JSON.stringify(p) }),
   listProjects: () => invoke('list_projects'),

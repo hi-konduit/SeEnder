@@ -47,6 +47,8 @@ pub struct Plan {
     pub frames: u64,
     pub video_bitrate: u64,
     pub audio_bitrate: u64,
+    /// Stop once the file is larger than this.
+    pub max_bytes: Option<u64>,
     pub files: Vec<Input>,
     /// .cube files, one for each different colour setting.
     #[serde(default)]
@@ -683,11 +685,11 @@ impl Drop for Running {
     }
 }
 
-fn wait(child: &mut Running, cancel: &AtomicBool, mut tick: impl FnMut()) -> Result<ExitStatus> {
+fn wait<E: From<String>>(child: &mut Running, cancel: &AtomicBool, mut tick: impl FnMut() -> std::result::Result<(), E>) -> std::result::Result<ExitStatus, E> {
     loop {
-        if cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()) }
+        if cancel.load(Ordering::Relaxed) { return Err(CANCELLED.to_string().into()) }
         if let Some(status) = child.0.try_wait().map_err(text)? { return Ok(status) }
-        tick();
+        tick()?;
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -722,7 +724,7 @@ fn mix_sound(plan: &Plan, facts: &[Facts], dir: &Path, cancel: &AtomicBool, prog
             .args(["-map", "[a]", "-f", "f32le", "-ar", "48000", "-ac", "2", "part.raw"])
             .stdout(Stdio::null()).stderr(fs::File::create(&log).map_err(text)?)
             .spawn().map_err(|e| format!("ffmpeg did not start, is it installed? {e}"))?;
-        if !wait(&mut Running(child), cancel, || {})?.success() {
+        if !wait(&mut Running(child), cancel, || Ok::<_, String>(()))?.success() {
             return Err(format!("FFmpeg could not mix the sound.\n{}", said(&log)));
         }
         std::io::copy(&mut fs::File::open(&part).map_err(text)?, &mut out).map_err(text)?;
@@ -731,7 +733,13 @@ fn mix_sound(plan: &Plan, facts: &[Facts], dir: &Path, cancel: &AtomicBool, prog
     Ok(mixed)
 }
 
-enum Failed { Encoder(String), Other(String) }
+#[derive(Debug)]
+pub enum Failed {
+    Encoder(String),
+    Other(String),
+    /// The file passed the plan's limit; the size the whole film was on its way to.
+    TooBig(u64),
+}
 impl From<String> for Failed {
     fn from(e: String) -> Self { Failed::Other(e) }
 }
@@ -760,14 +768,26 @@ fn encode(plan: &Plan, facts: &[Facts], dir: &Path, sound: &Path, part: &Path, e
     let done = Arc::new(AtomicU64::new(0));
     let lines = BufReader::new(child.0.stdout.take().expect("piped"));
     let counted = done.clone();
+    // FFmpeg's own size of the file at that frame: the file on disk is ahead of the count, and an early guess would be far too high.
+    let heavy = Arc::new(AtomicU64::new(0));
+    let (weighed, frames, most) = (heavy.clone(), plan.frames, plan.max_bytes.unwrap_or(u64::MAX));
     let reader = thread::spawn(move || {
         for line in lines.lines().map_while(std::result::Result::ok) {
             if let Some(n) = line.strip_prefix("frame=").and_then(|n| n.trim().parse().ok()) { counted.store(n, Ordering::Relaxed) }
+            if let Some(size) = line.strip_prefix("total_size=").and_then(|n| n.trim().parse::<u64>().ok()) && size > most {
+                let n = counted.load(Ordering::Relaxed).max(1);
+                weighed.store((size as f64 * frames as f64 / n as f64) as u64, Ordering::Relaxed);
+            }
         }
     });
     let report = || {
         let n = done.load(Ordering::Relaxed);
         progress(0.05 + 0.94 * n as f64 / plan.frames as f64, &format!("Frame {n} of {}", plan.frames));
+        // Not a wait of minutes for a file that is already too big.
+        match heavy.load(Ordering::Relaxed) {
+            0 => Ok(()),
+            heading => Err(Failed::TooBig(heading)),
+        }
     };
 
     let pipe: OwnedFd = OwnedFd::from(child.0.stdin.take().expect("piped"));
@@ -799,18 +819,20 @@ fn encode(plan: &Plan, facts: &[Facts], dir: &Path, sound: &Path, part: &Path, e
     if written != plan.frames {
         return Err(Failed::Other(format!("The file came out {written} frames long instead of {}.", plan.frames)));
     }
+    let size = fs::metadata(part).map_err(text)?.len();
+    if plan.max_bytes.is_some_and(|most| size > most) { return Err(Failed::TooBig(size)) }
     Ok(())
 }
 
 /// Render into `part`. Returns what did the encoding. `dir` holds the title pictures and everything temporary.
 /// `hardware` is the graphics card encoder to try first for MP4.
-pub fn render(plan: &Plan, hardware: Option<Encoder>, dir: &Path, part: &Path, cancel: &AtomicBool, progress: &dyn Fn(f64, &str)) -> Result<String> {
+pub fn render(plan: &Plan, hardware: Option<Encoder>, dir: &Path, part: &Path, cancel: &AtomicBool, progress: &dyn Fn(f64, &str)) -> std::result::Result<String, Failed> {
     let missing: Vec<&str> = plan.files.iter().filter(|f| !f.path.is_file()).map(|f| f.name.as_str()).collect();
     if !missing.is_empty() {
-        return Err(format!("Cannot export, missing: {}. Put them back, or delete the clips that use them.", missing.join(", ")));
+        return Err(format!("Cannot export, missing: {}. Put them back, or delete the clips that use them.", missing.join(", ")).into());
     }
     if plan.frames == 0 || plan.fps.num == 0 || plan.fps.den == 0 || plan.segments.iter().map(|s| s.frames).sum::<u64>() != plan.frames {
-        return Err("bad plan".into());
+        return Err("bad plan".to_string().into());
     }
     let mut known: HashMap<&Path, Facts> = HashMap::new();
     let mut all = Vec::with_capacity(plan.files.len());
@@ -829,11 +851,12 @@ pub fn render(plan: &Plan, hardware: Option<Encoder>, dir: &Path, part: &Path, c
             eprintln!("{} failed, starting again with libx264:\n{why}", first.name());
             match encode(plan, &all, dir, &sound, part, &Encoder::X264, cancel, progress) {
                 Ok(()) => Some(first.name()),
-                Err(Failed::Encoder(why) | Failed::Other(why)) => return Err(why),
+                Err(Failed::Encoder(why)) => return Err(why.into()),
+                Err(e) => return Err(e),
             }
         }
-        Err(Failed::Encoder(why)) => return Err(format!("FFmpeg could not write the file.\n{why}")),
-        Err(Failed::Other(why)) => return Err(why),
+        Err(Failed::Encoder(why)) => return Err(format!("FFmpeg could not write the file.\n{why}").into()),
+        Err(e) => return Err(e),
     };
     let audio = if webm { "Opus" } else { "AAC" };
     Ok(match fell_back {
@@ -889,8 +912,10 @@ pub fn export_title(exports: State<Exports>, request: Request) -> Result<()> {
     fs::write(job.dir.join(format!("title{}.png", number("title")?)), bytes).map_err(text)
 }
 
+/// `TooBig`: nothing was saved, and the size the whole film was on its way to.
 #[derive(Serialize)]
-pub struct Exported { bytes: u64, encoder: String }
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Exported { Done { bytes: u64, encoder: String }, TooBig { too_big: u64 } }
 
 #[derive(Serialize, Clone)]
 pub struct Step { fraction: f64, note: String }
@@ -914,13 +939,20 @@ pub fn export_run(app: AppHandle, allowed: State<Allowed>, exports: State<Export
         let part = output.with_file_name(name);
         let report = |fraction: f64, note: &str| { let _ = progress.send(Step { fraction, note: note.into() }); };
         let hardware = if plan.format == "webm" { None } else { hardware_encoder(&plan) };
-        let done = render(&plan, hardware, &current.dir, &part, &current.cancel, &report)
-            .and_then(|encoder| {
+        let rendered = match render(&plan, hardware, &current.dir, &part, &current.cancel, &report) {
+            Ok(encoder) => Ok(encoder),
+            Err(Failed::TooBig(too_big)) => {
+                let _ = fs::remove_file(&part);
+                return Ok(Exported::TooBig { too_big });
+            }
+            Err(Failed::Encoder(why) | Failed::Other(why)) => Err(why),
+        };
+        let done = rendered.and_then(|encoder| {
                 if current.cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()) }
                 fs::rename(&part, &output).map_err(|e| format!("{}: {e}", output.display()))?;
                 let bytes = fs::metadata(&output).map_err(text)?.len();
                 report(1.0, &encoder);
-                Ok(Exported { bytes, encoder })
+                Ok(Exported::Done { bytes, encoder })
             });
         if done.is_err() { let _ = fs::remove_file(&part); }
         done

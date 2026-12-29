@@ -68,7 +68,7 @@ The live web editor is the `dist/` folder, published from the `gh-pages` branch.
 | Alt/Option+T | Cross dissolve after the selected clip |
 | , . (Shift for 10) | Nudge the connected clip, or the chosen trim, roll or slip |
 | N, M | Snapping; marker |
-| Shift+Z, Ctrl/Cmd + and − | Fit the timeline; zoom |
+| Shift+Z, Ctrl/Cmd + and − | Fit the timeline; zoom around the playhead (also Ctrl/Cmd + wheel, or a pinch) |
 | Ctrl/Cmd+Z, Shift+Ctrl/Cmd+Z | Undo, redo |
 | Ctrl/Cmd+A, Escape | Select everything, nothing |
 | ? | Show all of these in the editor |

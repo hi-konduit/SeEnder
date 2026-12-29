@@ -5,7 +5,7 @@
  * The system's file windows cannot be driven, so the test answers for them.
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { start } from './driver.mjs'
 
@@ -191,6 +191,27 @@ try {
   await click('Close')
   const all = Object.values(parts).reduce((n, x) => n + x.length, 0)
   console.log(`     ${all} frames in ${((Date.now() - t1) / 1000).toFixed(1)} s`)
+  // The preset in the window, and then a limit that the first try cannot meet.
+  await click('Share: export movie')
+  await app.run(`[...document.querySelectorAll('.export-presets button')].find(b => b.innerText.startsWith('Under 10 MB')).click()`)
+  await click('Export')
+  await until('the export under 10 MB', `const t = document.querySelector('.export-status')?.innerText ?? ''; if (/failed/i.test(t)) throw new Error(t); return /^Saved to/.test(t)`, 240_000)
+  const kept = await app.run(`return document.querySelector('.export-status').innerText`)
+  await app.shot(path.join(out, 'desktop-under-10.png'))
+  check('Under 10 MB: the file is under it', statSync(target.movie).size <= 10_000_000 && !/over 10 MB/.test(kept), `${statSync(target.movie).size} bytes`)
+  await click('Close')
+  const limit = 900_000
+  const small = await app.run(`
+    const { exportMovie } = await import('/src/media/export.ts'), { project } = window.editor.getState(), notes = new Set()
+    const o = { format: 'mp4', width: project.settings.width, height: project.settings.height, fps: project.settings.fps, videoBitrate: 1500000, audioBitrate: 96000, maxBytes: args[0] }
+    const r = await exportMovie(project, o, (f, n) => notes.add(n), new AbortController().signal)
+    return { bytes: r.bytes, shrunk: r.shrunk, again: [...notes].filter(n => /trying again/.test(n)).length }`, limit)
+  copyFileSync(target.movie, path.join(out, 'desktop-limited.mp4'))
+  const fits = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_packets', '-show_streams', '-of', 'json', target.movie])).streams.find(s => s.codec_type === 'video')
+  const whole = await app.run(`const ops = await import('/src/core/ops.ts'); return ops.projectDuration(window.editor.getState().project)`)
+  check('a film over its limit is made again smaller, whole and under it', small.again === 1 && small.bytes <= limit && statSync(target.movie).size === small.bytes && fits.width === small.shrunk?.width && +fits.nb_read_packets === whole,
+    `${small.bytes} of ${limit} bytes, ${fits.width}x${fits.height}, ${fits.nb_read_packets} of ${whole} frames`)
+  check('nothing half made is left beside it', !existsSync(`${target.movie}.part`))
   const mid = name => parts[name].at + Math.floor(parts[name].length / 2)
   for (const name of ['zoom', 'pan', 'ramp', 'reversed', 'colour', 'compound', 'animated title']) await agree(moving, name, mid(name))
   await agree(moving, 'ramp, fast end', parts.ramp.at + parts.ramp.length - 3)

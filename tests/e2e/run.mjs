@@ -3,7 +3,7 @@
  *   npm run test:e2e
  * SEENDER_MEDIA  comma-separated files: at least three videos and one sound. Left out: ffmpeg makes test patterns.
  * SEENDER_SHOTS  a folder for screenshots and the exported files.
- * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, export, helpers, phone touch, light copies).
+ * SEENDER_ONLY   comma-separated parts to run (desktop, tablet, phone, library, controls, controls 390, filmstrip, looks, zooming, box, painted, keys, export, helpers, playhead zoom, phone touch, light copies).
  * CHROMIUM       the browser to run (default /usr/bin/chromium).
  */
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -84,6 +84,11 @@ const colours = (page, selector) => page.evaluate(s => {
   for (let i = 0; i < d.length; i += 4) seen.add(`${d[i] >> 4},${d[i + 1] >> 4},${d[i + 2] >> 4}`)
   return seen.size
 }, selector)
+
+/** Waits until a zoom has glided to its end. */
+const zoomed = page => page.evaluate(async () => {
+  for (let same = 0, was = 0; same < 3;) { await new Promise(requestAnimationFrame); const now = window.editor.getState().pxPerFrame; same = now === was ? same + 1 : 0; was = now }
+})
 
 /** How full each filmstrip is, in percent: 100 is painted from end to end, with no holes. */
 const strips = page => page.evaluate(() => [...document.querySelectorAll('canvas.tl-film')].map(c => {
@@ -238,6 +243,7 @@ async function painted() {
     await page.mouse.move(area.x + 200, area.y + 60)
     await page.keyboard.down('Control')
     for (let i = 0; i < Math.abs(turns); i++) { await page.mouse.wheel(0, turns > 0 ? -60 : 60); await frame() }
+    await zoomed(page)
     await page.keyboard.up('Control')
     await page.mouse.move(5, 5)
     // A small push, so that the pictures of exactly this place are asked for too.
@@ -309,9 +315,10 @@ async function zooming() {
   const area = await page.locator('.tl-scroll').boundingBox(), story = area.y + await page.evaluate(() => parseFloat(document.querySelector('.tl-lane0').style.top)) + 38
   const steps = [], wrong = []
   await page.keyboard.down('Control')
-  // In and out again, each time around another place, and past both ends.
+  // In and out again, each time with the playhead in another place, and past both ends.
   for (const [n, at, by] of [[30, 0.3, -20], [16, 0.8, 30], [20, 0.5, -60], [40, 0.95, 45], [14, 0.05, -35]]) {
     await page.mouse.move(area.x + area.width * at, story)
+    await page.evaluate(x => { const s = window.editor.getState(); s.seek(Math.max(0, (document.querySelector('.tl-scroll').scrollLeft + x - 12) / s.pxPerFrame)) }, area.width * at)
     for (let i = 0; i < n; i++) {
       await page.mouse.wheel(0, by)
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
@@ -331,7 +338,7 @@ async function zooming() {
   await page.mouse.move(area.x + area.width * 0.5, story)
   await page.keyboard.down('Control')
   await page.mouse.wheel(0, -40)
-  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await zoomed(page)
   await page.keyboard.up('Control')
   const under = await page.evaluate(async x => {
     const ops = await import('/src/core/ops.ts'), s = window.editor.getState(), sc = document.querySelector('.tl-scroll')
@@ -986,6 +993,111 @@ async function library() {
   check('projects: deleted ones stay gone after a reload', (await rows()).join() === 'Untitled', (await rows()).join())
   check('library: no errors on the page', !problems.length, problems.join(' | '))
   await context.close()
+}
+
+/** Wheel, keys and two fingers zoom around the playhead, the ruler is sharp at every zoom, and Shift+Z shows the whole film. */
+async function playheadZoom() {
+  for (const [width, height, scale] of [[1440, 900, 1], [1440, 900, 1.25], [390, 844, 3]]) {
+    const phone = width < 500, tag = `playhead zoom ${width}${scale === 1.25 ? ' at 125%' : ''}`
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, hasTouch: phone, isMobile: phone })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    const problems = []
+    page.on('pageerror', e => problems.push(e.message))
+    await page.goto(url)
+    await importMedia(page, media)
+    await page.evaluate(async () => {
+      const ops = await import('/src/core/ops.ts')
+      window.editor.getState().edit(p => { const films = Object.values(p.assets).filter(a => a.hasVideo); for (let i = 0; i < 40; i++) p = ops.appendClips(p, [ops.clipFromAsset(p, films[i % films.length], 0, 60)]); return p })
+    })
+    const shot = name => page.screenshot({ path: path.join(out, `playhead-${width}${scale === 1.25 ? '-125' : ''}-${name}.png`) })
+    const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    /** Where the playhead stands in the view, by the numbers and on the page, and every colour in the ruler's row of ticks. */
+    const look = () => page.evaluate(() => {
+      const s = window.editor.getState(), sc = document.querySelector('.tl-scroll'), c = document.querySelector('.tl-ruler'), line = document.querySelector('.tl-playhead')
+      const px = c.getContext('2d').getImageData(0, c.height - 2, c.width, 1).data, ticks = [], colours = new Set()
+      for (let i = 0; i < c.width; i++) if (px[i * 4 + 3]) { colours.add([...px.slice(i * 4, i * 4 + 4)].join()); ticks.push(i) }
+      return { ppf: s.pxPerFrame, head: 12 + s.playhead * s.pxPerFrame - sc.scrollLeft, shown: line.style.display !== 'none', at: line.getBoundingClientRect().left - sc.getBoundingClientRect().left,
+        view: sc.clientWidth, whole: 12 + 2400 * s.pxPerFrame <= sc.clientWidth, left: sc.scrollLeft, ticks: ticks.length, colours: [...colours], sharp: c.width === Math.round(c.clientWidth * devicePixelRatio) }
+    })
+    const area = await page.locator('.tl-scroll').boundingBox()
+    // The pointer is far from the playhead: the zoom must not care.
+    if (!phone) await page.mouse.move(area.x + area.width * 0.9, area.y + 40)
+    await page.keyboard.press('Shift+Z')
+    await page.evaluate(() => window.editor.getState().seek(1000))
+    await zoomed(page)
+    const start = await look()
+    check(`${tag}: Shift+Z shows the whole film`, start.whole && start.left === 0 && start.ppf * 2400 > start.view * 0.8, JSON.stringify([start.ppf, start.view]))
+    await shot('1-fit')
+
+    const seen = []
+    const step = async () => { await frame(); seen.push(await look()) }
+    if (phone) {
+      // Two fingers on the glass, moved apart and together again.
+      const cdp = await context.newCDPSession(page), y = area.y + area.height / 2, mid = area.x + area.width / 2
+      const touch = (type, apart) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: apart ? [{ x: mid - apart, y, id: 0 }, { x: mid + apart, y, id: 1 }] : [] })
+      const before = JSON.stringify((await state(page)).clips)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: mid - 20, y, id: 0 }] })
+      await touch('touchStart', 20)
+      for (let a = 20; a <= 160; a += 7) { await touch('touchMove', a); await step() }
+      await shot('2-near')
+      const near = seen.at(-1).ppf / start.ppf
+      for (let a = 160; a >= 60; a -= 10) { await touch('touchMove', a); await step() }
+      await touch('touchEnd')
+      check(`${tag}: two fingers zoom as far as they move apart`, Math.abs(near - 8) < 0.5 && Math.abs(seen.at(-1).ppf / start.ppf - 3) < 0.3, `${near.toFixed(2)} times, then ${(seen.at(-1).ppf / start.ppf).toFixed(2)}`)
+      const s = await state(page)
+      check(`${tag}: the first finger changes nothing in the film`, JSON.stringify(s.clips) === before && s.playhead === 1000 && !s.selection.length, `playhead ${s.playhead}, ${s.selection.length} chosen`)
+    } else {
+      await page.keyboard.down('Control')
+      for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, -60); await step(); if (i === 4) await shot('2-middle') }
+      await shot('3-near')
+      for (let i = 0; i < 14; i++) { await page.mouse.wheel(0, 60); await step() }
+      await page.keyboard.up('Control')
+      await zoomed(page)
+      // One notch of a mouse wheel is a glide of small steps, not a jump.
+      const jump = await page.evaluate(async () => {
+        const from = window.editor.getState().pxPerFrame, all = [from]
+        document.querySelector('.tl-scroll').dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }))
+        for (let i = 0; i < 60; i++) { await new Promise(requestAnimationFrame); all.push(window.editor.getState().pxPerFrame) }
+        return { steps: new Set(all).size - 1, whole: all.at(-1) / from, down: all.some((v, i) => i && v < all[i - 1]) }
+      })
+      check(`${tag}: one notch of the wheel glides`, jump.steps >= 3 && !jump.down && Math.abs(jump.whole - Math.exp(0.3)) < 0.01, JSON.stringify(jump))
+    }
+    // One pixel: the browser scrolls by whole pixels of the screen.
+    const lost = seen.filter(x => !x.shown || Math.abs(x.head - start.head) > 1 || Math.abs(x.at - x.head) > 1.5)
+    check(`${tag}: the playhead stays in its place at every step`, seen.length > 20 && !lost.length, lost.length ? JSON.stringify(lost[0]) : `${seen.length} steps, zoom ${Math.min(...seen.map(x => x.ppf)).toFixed(2)} to ${Math.max(...seen.map(x => x.ppf)).toFixed(2)}`)
+
+    // Out of view it comes in, and stays.
+    await page.waitForTimeout(300)
+    for (const [side, scroll] of [['left', 1e6], ['right', 0]]) {
+      await page.evaluate(x => { document.querySelector('.tl-scroll').scrollLeft = x }, scroll)
+      await page.waitForTimeout(300)
+      const away = await look()
+      await page.keyboard.press('Control+=')
+      await zoomed(page)
+      const back = await look()
+      check(`${tag}: a playhead out of view on the ${side} comes back in`, !away.shown && back.shown && back.head > 0 && back.head < back.view && back.ppf > away.ppf, JSON.stringify([Math.round(away.head), Math.round(back.head), back.view]))
+      await page.evaluate(() => window.editor.getState().setZoom(2))
+      await page.waitForTimeout(200)
+    }
+
+    // Only the two tick colours: a tick between two pixels of the screen would show as a third, softer one.
+    const soft = []
+    for (let v = 0; v <= 1; v += 0.05) {
+      await page.evaluate(v => window.editor.getState().setZoom(0.02 * 2000 ** v), v)
+      await frame()
+      const x = await look()
+      if (!x.sharp || !x.ticks || x.colours.some(c => !['95,99,104,255', '60,64,67,255'].includes(c))) soft.push([x.ppf.toFixed(2), x.ticks, ...x.colours])
+    }
+    check(`${tag}: the ruler's ticks are sharp at every zoom`, !soft.length, soft.length ? JSON.stringify(soft[0]) : '21 zooms')
+    await page.keyboard.press('Shift+Z')
+    await zoomed(page)
+    await page.waitForTimeout(300)
+    const end = await look()
+    check(`${tag}: Shift+Z goes back to the whole film`, end.whole && end.left === 0 && Math.abs(end.ppf - start.ppf) < 1e-6)
+    check(`${tag}: no errors on the page`, !problems.length, problems.join(' | '))
+    await context.close()
+  }
 }
 
 /** A phone with a finger: tall enough buttons, whole labels, nothing sideways. */
@@ -1650,6 +1762,7 @@ try {
   await run('keys', keysWindow)
   await run('export', exportWindow)
   await run('helpers', helpers)
+  await run('playhead zoom', playheadZoom)
   await run('phone touch', phoneTouch)
   await run('light copies', lightCopies)
 } finally {

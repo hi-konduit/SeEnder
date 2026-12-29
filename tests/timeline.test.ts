@@ -160,6 +160,17 @@ describe('ruler', () => {
       expect(major * ppf).toBeGreaterThanOrEqual(90)
       expect(major % minor).toBe(0)
     }
+  })
+  it('has a tick on every second it has room for, at every frame rate and zoom', () => {
+    for (const base of [24, 25, 30, 48, 50, 60]) for (let v = 0; v <= 1; v += 0.01) {
+      const ppf = m.sliderToZoom(v), { major, minor } = m.tickStep(ppf, base)
+      expect(major % minor).toBe(0)
+      expect(minor * ppf >= 7 || minor === major).toBe(true)
+      // Parts of a second fill it; longer steps are whole seconds.
+      for (const s of [major, minor]) expect(s < base ? base % s : s % base).toBe(0)
+    }
+  })
+  it('turns the slider into a zoom and back', () => {
     expect(m.sliderToZoom(m.zoomToSlider(4))).toBeCloseTo(4)
   })
 })

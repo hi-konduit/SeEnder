@@ -18,7 +18,7 @@ import { ClipMenu } from './ClipMenu'
 import { at, ClipView } from './ClipView'
 import { Header } from './Header'
 import {
-  DOWN_H, PAD, SNAP_PX, STORY_H, clampLane, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
+  DOWN_H, MAX_ZOOM, MIN_ZOOM, PAD, SNAP_PX, STORY_H, clampLane, frameAt, laneAt, laneHeight, laneTop, layoutFor, moveDrag, nearestSnap, snapSpan, trimDrag,
   storyIndexFor, trimSnapPoints, xOf, type Layout, canSlip, cutAt, toolDrag, keyDrag, louder, volumeDrag,
 } from './math'
 import { forgetText, paintBox, paintScene } from './motion'
@@ -64,6 +64,8 @@ interface Drawn { ppf: number; lo: number; hi: number }
 const CROWD = 150
 /** How long the view must rest before the clips themselves come back. */
 const REST_MS = 120
+/** How fast a zoom glides: two thirds of the way in this time. */
+const GLIDE_MS = 40
 
 const drawAt = (ppf: number, from: number, width: number): Drawn => ({ ppf, lo: from - CHUNK / 2, hi: from + width + CHUNK * 1.5 })
 
@@ -286,20 +288,50 @@ export function Timeline() {
     return total ? (scroller.current!.clientWidth - PAD - 40) / total : null
   }, [])
 
-  const zoomTo = useCallback((next: number, anchor?: number) => {
+  /** Where the last zoom kept the playhead. Asked again at every step, rounding would walk it away from there. */
+  const anchor = useRef({ frame: -1, left: 0, at: 0 })
+  /** Zooms around the playhead. When it is out of view it comes in at the edge it is behind. */
+  const zoomNow = useCallback((next: number) => {
     const sc = scroller.current!
     const s = useEditor.getState()
     next = Math.max(next, Math.min(s.pxPerFrame, fitZoom() ?? 0))
-    const head = xOf(s.playhead, s.pxPerFrame) - sc.scrollLeft
-    const at = anchor ?? (head >= 0 && head <= sc.clientWidth ? head : sc.clientWidth / 2)
-    const frame = frameAt(sc.scrollLeft + at, s.pxPerFrame)
+    const left = pendingScroll.current ?? sc.scrollLeft, width = sc.clientWidth
+    const head = xOf(s.playhead, s.pxPerFrame) - left, h = anchor.current
+    const same = h.frame === s.playhead && Math.abs(h.left - left) <= 1 && h.at <= width
+    const at = same ? h.at : head < 0 ? width * 0.1 : head > width ? width * 0.9 : head
     if (next !== s.pxPerFrame) stir('zoom')
     s.setZoom(next)
     const set = useEditor.getState().pxPerFrame
-    if (set !== s.pxPerFrame) pendingScroll.current = Math.max(0, xOf(frame, set) - at)
+    if (set === s.pxPerFrame) return
+    pendingScroll.current = Math.max(0, xOf(s.playhead, set) - at)
+    anchor.current = { frame: s.playhead, left: pendingScroll.current, at }
   }, [fitZoom, stir])
 
+  /** A wheel or a key asks for a zoom, and the view glides there. More of them on the way move the goal. */
+  const glide = useRef({ goal: 0, raf: 0, last: 0 })
+  const stopGlide = useCallback(() => { cancelAnimationFrame(glide.current.raf); glide.current.raf = 0 }, [])
+  useEffect(() => stopGlide, [stopGlide])
+  const zoomTo = useCallback((next: number) => { stopGlide(); zoomNow(next) }, [stopGlide, zoomNow])
+  const zoomBy = useCallback((factor: number, direct = false) => {
+    const g = glide.current, ppf = useEditor.getState().pxPerFrame
+    const least = Math.max(MIN_ZOOM, Math.min(ppf, fitZoom() ?? 0))
+    g.goal = Math.max(least, Math.min(MAX_ZOOM, (g.raf ? g.goal : ppf) * factor))
+    if (direct) return zoomTo(g.goal)
+    if (g.raf) return
+    const step = (now: number) => {
+      const from = useEditor.getState().pxPerFrame, way = g.goal / from
+      const share = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 1 - Math.exp(-Math.max(1, Math.min(50, now - g.last)) / GLIDE_MS)
+      g.last = now
+      zoomNow(Math.abs(Math.log(way)) < 0.01 ? g.goal : from * way ** share)
+      const { pxPerFrame } = useEditor.getState()
+      g.raf = pxPerFrame === from || pxPerFrame === g.goal ? 0 : requestAnimationFrame(step)
+    }
+    g.last = performance.now() - 16
+    g.raf = requestAnimationFrame(step)
+  }, [fitZoom, zoomNow, zoomTo])
+
   const fit = useCallback(() => {
+    stopGlide()
     const sc = scroller.current!
     const zoom = fitZoom()
     if (!zoom) return
@@ -308,7 +340,7 @@ export function Timeline() {
     // Only a new zoom draws again and takes this up; left behind, it would pull the view back at some later edit.
     if (useEditor.getState().pxPerFrame !== was) pendingScroll.current = 0
     sc.scrollLeft = 0
-  }, [fitZoom])
+  }, [fitZoom, stopGlide])
 
   /** The speed menu under the selected clip. */
   const speedMenu = useCallback(() => {
@@ -321,29 +353,80 @@ export function Timeline() {
   const commands = useMemo<Commands>(() => ({
     speedMenu,
     dragging: () => !!drag.current,
-    zoomBy: f => zoomTo(useEditor.getState().pxPerFrame * f),
-    fit, edge: edgeRef, setEdge, notice: setNotice,
-  }), [zoomTo, fit, setEdge, speedMenu])
+    zoomBy, fit, edge: edgeRef, setEdge, notice: setNotice,
+  }), [zoomBy, fit, setEdge, speedMenu])
   useShortcuts(commands)
 
   useEffect(() => {
     const el = body.current!
+    let turned = -Infinity
     const wheel = (e: WheelEvent) => {
       const sc = scroller.current!
       const unit = e.deltaMode === 1 ? 16 : 1
       e.preventDefault()
       if (e.ctrlKey || e.altKey || e.metaKey) {
         const delta = (e.deltaY || e.deltaX) * unit
-        zoomTo(useEditor.getState().pxPerFrame * Math.exp(-Math.max(-60, Math.min(60, delta)) * 0.005), e.clientX - sc.getBoundingClientRect().left)
+        // A trackpad, or a wheel that spins fast, is smooth by itself: only the single notches of a mouse need a glide.
+        zoomBy(Math.exp(-Math.max(-60, Math.min(60, delta)) * 0.005), Math.abs(delta) < 40 || e.timeStamp - turned < 50)
+        turned = e.timeStamp
       } else if (e.shiftKey) sc.scrollTop += (e.deltaY || e.deltaX) * unit
       else {
         sc.scrollLeft += (e.deltaX || e.deltaY) * unit
         if (e.deltaX) sc.scrollTop += e.deltaY * unit
       }
     }
+    // Two fingers on a touch screen. The second one ends what the first one began.
+    const fingers = new Map<number, { x: number; y: number }>()
+    let pinch: { apart: number; ppf: number } | null = null
+    let chosen: { ids: Id[]; edge: Edge | null } = { ids: [], edge: null }
+    const apart = () => { const [a, b] = [...fingers.values()]; return Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)) }
+    const press = (e: PointerEvent) => {
+      stopGlide()
+      if (e.pointerType !== 'touch') return
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (fingers.size < 2) { chosen = { ids: useEditor.getState().selection, edge: edgeRef.current }; return }
+      e.stopPropagation()
+      e.preventDefault()
+      if (fingers.size === 2) {
+        drag.current?.cancel()
+        useEditor.getState().select(chosen.ids)
+        setEdge(chosen.edge)
+      }
+      pinch = fingers.size === 2 ? { apart: apart(), ppf: useEditor.getState().pxPerFrame } : null
+    }
+    const move = (e: PointerEvent) => {
+      const finger = fingers.get(e.pointerId)
+      if (!finger) return
+      finger.x = e.clientX
+      finger.y = e.clientY
+      if (pinch) zoomTo(pinch.ppf * apart() / pinch.apart)
+    }
+    const lift = (e: PointerEvent) => { if (fingers.delete(e.pointerId)) pinch = null }
+    // Safari tells of a pinch on the trackpad this way, other browsers with a wheel and Ctrl.
+    let began = 1
+    const gesture = (e: Event) => {
+      e.preventDefault()
+      if (fingers.size) return
+      if (e.type === 'gesturestart') began = useEditor.getState().pxPerFrame
+      else zoomTo(began * (e as Event & { scale: number }).scale)
+    }
     el.addEventListener('wheel', wheel, { passive: false })
-    return () => el.removeEventListener('wheel', wheel)
-  }, [zoomTo])
+    el.addEventListener('pointerdown', press, true)
+    el.addEventListener('gesturestart', gesture)
+    el.addEventListener('gesturechange', gesture)
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', lift)
+    window.addEventListener('pointercancel', lift)
+    return () => {
+      el.removeEventListener('wheel', wheel)
+      el.removeEventListener('pointerdown', press, true)
+      el.removeEventListener('gesturestart', gesture)
+      el.removeEventListener('gesturechange', gesture)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', lift)
+      window.removeEventListener('pointercancel', lift)
+    }
+  }, [zoomBy, zoomTo, stopGlide, setEdge])
 
   // ---------------------------------------------------------------- pointer
 
